@@ -6,7 +6,7 @@ const {
   initializeTestEnvironment, assertSucceeds, assertFails,
 } = require('@firebase/rules-unit-testing');
 const {
-  doc, getDoc, getDocs, setDoc, updateDoc, collection, serverTimestamp, writeBatch, query, where,
+  doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, collectionGroup, serverTimestamp, writeBatch, query, where,
 } = require('firebase/firestore');
 
 let env;
@@ -170,4 +170,33 @@ test('public can read categories and event settings but not change them', async 
   await assertSucceeds(getDoc(doc(as(null), 'categories/p2000')));
   await assertFails(updateDoc(doc(as(null), 'categories/p2000'), { price: 1 }));
   await assertFails(updateDoc(doc(as('sales1'), 'categories/p2000'), { name: 'Free' }));
+});
+
+// ------------------------------------------------------------------ reset (admin only)
+test('only an admin can delete tickets, passes and ticket history', async () => {
+  await seed({ status: 'checked_in' });
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), `tickets/${TOKEN}/log/l1`), { action: 'checked_in', by: 'gate1' });
+  });
+  for (const uid of [null, 'sales1', 'gate1', 'off1']) {
+    await assertFails(deleteDoc(doc(as(uid), `tickets/${TOKEN}`)));
+    await assertFails(deleteDoc(doc(as(uid), `passes/${TOKEN}`)));
+    await assertFails(deleteDoc(doc(as(uid), `tickets/${TOKEN}/log/l1`)));
+  }
+  await assertFails(getDocs(collectionGroup(as('sales1'), 'log')));
+  const db = as('admin1');
+  await assertSucceeds(getDocs(collectionGroup(db, 'log')));
+  await assertSucceeds(deleteDoc(doc(db, `tickets/${TOKEN}/log/l1`)));
+  await assertSucceeds(deleteDoc(doc(db, `tickets/${TOKEN}`)));
+  await assertSucceeds(deleteDoc(doc(db, `passes/${TOKEN}`)));
+});
+
+test('numbering can go back to 0 (reset) but not to any other lower number', async () => {
+  await seed();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await updateDoc(doc(ctx.firestore(), 'categories/p2000'), { last_seq: 50 });
+  });
+  await assertFails(updateDoc(doc(as('admin1'), 'categories/p2000'), { last_seq: 10 }));
+  await assertFails(updateDoc(doc(as('sales1'), 'categories/p2000'), { last_seq: 0 }));
+  await assertSucceeds(updateDoc(doc(as('admin1'), 'categories/p2000'), { last_seq: 0 }));
 });

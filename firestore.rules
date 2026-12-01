@@ -71,10 +71,11 @@ service cloud.firestore {
     match /categories/{id} {
       allow read: if true;
       allow create: if isAdmin() && newData().price is int && newData().last_seq == 0;
-      // last_seq may only move forward (it reserves serial numbers)
+      // last_seq may only move forward (it reserves serial numbers), except back to 0
+      // when an admin resets all ticket data.
       allow update: if isAdmin() && newData().price == resource.data.price
         && newData().prefix == resource.data.prefix
-        && newData().last_seq >= resource.data.last_seq;
+        && (newData().last_seq >= resource.data.last_seq || newData().last_seq == 0);
     }
 
     // ---------------------------------------------------------------- tickets (private)
@@ -113,12 +114,18 @@ service cloud.firestore {
           && newData().serial == resource.data.serial
           && newData().category_id == resource.data.category_id);
 
-      allow delete: if false;
+      // Only admins, and only for "Reset all ticket data" (Admin screen).
+      allow delete: if isAdmin();
 
       match /log/{id} {
         allow read: if isStaff();
         allow create: if isStaff() && newData().by == request.auth.uid && newData().at == request.time;
       }
+    }
+
+    // Every ticket's history, across all tickets — so the reset can find and delete it.
+    match /{path=**}/log/{id} {
+      allow read, delete: if isAdmin();
     }
 
     // ---------------------------------------------------------------- passes (public)
@@ -142,7 +149,7 @@ service cloud.firestore {
         || (isAdmin() && resource.data.status != 'checked_in'
           && newData().status in ['unsold', 'paid', 'void']
           && newData().serial == resource.data.serial);
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
   }
 }

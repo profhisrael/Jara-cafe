@@ -8,6 +8,6 @@ export {
 export {
   getFirestore, connectFirestoreEmulator, doc, collection, getDoc, getDocs, setDoc, updateDoc,
   query, where, orderBy, limit, startAfter, runTransaction, writeBatch, serverTimestamp,
-  getAggregateFromServer, count, sum, addDoc,
+  getAggregateFromServer, count, sum, addDoc, collectionGroup,
 } from 'firebase/firestore';
 export { default as qrcode } from 'qrcode-generator';

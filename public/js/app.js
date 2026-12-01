@@ -622,7 +622,18 @@ async function viewAdmin() {
     </form>
 
     <h2>Records</h2>
-    <button class="btn block" id="csv">Download all tickets (CSV)</button>`;
+    <button class="btn block" id="csv">Download all tickets (CSV)</button>
+
+    <h2 style="color:#ff7b7f">Danger zone</h2>
+    <div class="card stack" style="border-color:rgba(229,72,77,.5)">
+      <b>Reset all ticket data</b>
+      <p class="small muted" style="margin:0">Use this after demo testing, before the real event. It <b>permanently deletes</b> every ticket serial, sale, payment record, “received” confirmation and gate check-in, and restarts numbering at 0001 (FC-0001, FC5-0001…). Old ticket links and QR codes stop working.</p>
+      <p class="small muted" style="margin:0"><b>Kept:</b> staff accounts, event details, and ticket prices, names and codes.</p>
+      <p class="small muted" style="margin:0">Tip: download the CSV above first if you want a record.</p>
+      <input id="rsc" placeholder="Type RESET to confirm" autocomplete="off" autocapitalize="characters" />
+      <button class="btn red block" id="rsb" disabled>Delete all ticket data</button>
+      <p class="small muted" id="rsp" style="margin:0"></p>
+    </div>`;
 
   const genPreview = () => {
     const c = cats.find((x) => x.id === $('#gc').value);
@@ -685,6 +696,26 @@ async function viewAdmin() {
     };
     if (el.tagName === 'SELECT') el.onchange = run; else el.onclick = run;
   });
+  $('#rsc').addEventListener('input', (e) => { $('#rsb').disabled = e.target.value.trim() !== 'RESET'; });
+  $('#rsb').onclick = async () => {
+    const total = cats.reduce((a, c) => a + (c.total || 0), 0);
+    if (!confirm(`Delete ALL ${total} tickets and their records? This cannot be undone.`)) return;
+    $('#rsb').disabled = true; $('#rsc').disabled = true;
+    const progress = (m) => { const el = $('#rsp'); if (el) el.textContent = m; };
+    progress('Deleting… keep this page open.');
+    try {
+      const r = await S.resetAllTicketData(progress);
+      sessionStorage.removeItem('fg_cat');
+      toast(`Reset done — deleted ${r.deleted} tickets. Ready for the live event.`);
+      viewAdmin().catch(fail);
+    } catch (e) {
+      $('#rsb').disabled = false; $('#rsc').disabled = false;
+      if (e.code === 'permission-denied') {
+        progress('Firebase refused the delete. Publish the updated security rules (firestore.rules) in the Firebase console, then try again.');
+        toast('Publish the updated security rules first', true);
+      } else { progress('Stopped part-way — press the button again to finish.'); fail(e); }
+    }
+  };
   $('#csv').onclick = async () => {
     try {
       const csv = await S.exportCsv();

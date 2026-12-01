@@ -5,8 +5,8 @@ import {
   EmailAuthProvider, reauthenticateWithCredential,
   getFirestore, connectFirestoreEmulator, doc, collection, getDoc, getDocs, setDoc, updateDoc,
   query, where, orderBy, limit, startAfter, runTransaction, writeBatch, serverTimestamp,
-  getAggregateFromServer, count, sum,
-} from '/vendor/staff.js';
+  getAggregateFromServer, count, sum, collectionGroup,
+} from '/vendor/staff.js?v=2';
 import { firebaseConfig, PUBLIC_URL, DATABASE_ID } from '/firebase-config.js';
 
 const EMULATOR = firebaseConfig.projectId.startsWith('demo-');
@@ -428,4 +428,38 @@ export async function exportCsv() {
   const lines = rows.map((r) => cols.map((c) =>
     esc(c === 'category' ? cats[r.category_id]?.name : c === 'price' ? cats[r.category_id]?.price : r[c])).join(','));
   return [cols.join(','), ...lines].join('\n');
+}
+
+// ------------------------------------------------------------------ reset (admin)
+// Deletes every ticket, public pass and ticket history, and restarts numbering at 0001.
+// Keeps staff accounts, event details and the categories (names, prices, codes).
+export async function resetAllTicketData(onProgress = () => {}) {
+  let deleted = 0;
+  // Tickets + their public passes, 200 at a time (2 deletes each, batch limit is 500).
+  for (;;) {
+    const s = await getDocs(query(ticketsCol, limit(200)));
+    if (s.empty) break;
+    const b = writeBatch(db);
+    s.docs.forEach((d) => { b.delete(d.ref); b.delete(pRef(d.id)); });
+    await b.commit();
+    deleted += s.size;
+    onProgress(`Deleted ${deleted} tickets…`);
+  }
+  // Ticket histories (sub-collections are not deleted with their parent document).
+  let logs = 0;
+  for (;;) {
+    const s = await getDocs(query(collectionGroup(db, 'log'), limit(450)));
+    if (s.empty) break;
+    const b = writeBatch(db);
+    s.docs.forEach((d) => b.delete(d.ref));
+    await b.commit();
+    logs += s.size;
+    onProgress(`Deleted ${deleted} tickets, ${logs} history entries…`);
+  }
+  // Passes with no matching ticket (e.g. from an interrupted reset) can't be listed by
+  // design, but they're unreachable without a ticket, so they do no harm.
+  const cats = await getCategories();
+  await Promise.all(cats.map((c) => updateDoc(doc(db, 'categories', c.id), { last_seq: 0 })));
+  cats.forEach((c) => { c.last_seq = 0; });
+  return { deleted, logs };
 }
