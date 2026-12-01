@@ -1,0 +1,27 @@
+{
+  "name": "foodgo-tickets",
+  "version": "1.0.0",
+  "description": "Ticket sales, payment confirmation and gate check-in for the FoodGo Food Festival",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/profhisrael/Jara-cafe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/profhisrael/Jara-cafe/issues"
+  },
+  "homepage": "https://github.com/profhisrael/Jara-cafe#readme",
+  "dependencies": {
+    "express": "^5.1.0",
+    "html5-qrcode": "^2.3.8",
+    "qrcode": "^1.5.4"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.5"
+  }
+}

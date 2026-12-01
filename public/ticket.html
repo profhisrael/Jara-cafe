@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0b0b" />
+  <meta name="robots" content="noindex" />
+  <title>Your FoodGo Ticket</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    main { padding-bottom: 40px; }
+    .status { border-radius: var(--radius); padding: 16px; display: flex; gap: 12px; align-items: center; }
+    .status .ic { font-size: 28px; line-height: 1; }
+    .status b { display: block; font-size: 17px; }
+    .status.ok { background: rgba(24,178,107,.14); border: 1px solid rgba(24,178,107,.4); }
+    .status.warn { background: rgba(253,185,19,.12); border: 1px solid rgba(253,185,19,.4); }
+    .status.bad { background: rgba(229,72,77,.14); border: 1px solid rgba(229,72,77,.4); }
+    .event { text-align: center; }
+    .event .n { font-weight: 900; font-size: 18px; }
+    @media print {
+      body { background: #fff; }
+      .noprint { display: none !important; }
+      .slip { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <main class="stack" id="root"><p class="muted">Loading your ticket…</p></main>
+  <script src="/common.js"></script>
+  <script>
+    const { esc, naira, when, slip } = FG;
+    const token = location.pathname.split('/').pop();
+    const root = document.getElementById('root');
+
+    async function load() {
+      const res = await fetch('/api/public/ticket/' + encodeURIComponent(token));
+      if (!res.ok) {
+        root.innerHTML = `<div class="status bad"><span class="ic">✕</span><div><b>Ticket not found</b><span class="small">This link is not valid. Contact the organisers if you paid for a ticket.</span></div></div>`;
+        return;
+      }
+      const t = await res.json();
+      t.token = token;
+      const ev = t.event || {};
+      let status;
+      if (t.status === 'checked_in') status = `<div class="status bad"><span class="ic">⛔</span><div><b>Already used</b><span class="small">Entered on ${when(t.checked_in_at)}.</span></div></div>`;
+      else if (t.status === 'paid') status = `<div class="status ok"><span class="ic">✓</span><div><b>Payment confirmed</b><span class="small">Valid for one entry. Show this QR code at the gate.</span></div></div>`;
+      else if (t.status === 'void') status = `<div class="status bad"><span class="ic">✕</span><div><b>Ticket cancelled</b><span class="small">This ticket is no longer valid.</span></div></div>`;
+      else status = `<div class="status warn"><span class="ic">!</span><div><b>Payment not confirmed yet</b><span class="small">This ticket can't be used until the organisers confirm your payment.</span></div></div>`;
+
+      root.innerHTML = `
+        <div class="event">
+          <div class="n">${esc(ev.name || 'FoodGo Food Festival')}</div>
+          ${ev.date || ev.venue ? `<div class="muted small">${[ev.date, ev.venue].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+        </div>
+        ${slip(t)}
+        ${status}
+        <div class="noprint stack" id="receipt"></div>
+        <div class="card noprint small muted">
+          <b style="color:var(--text)">Tips</b>
+          <ul style="margin:6px 0 0;padding-left:18px">
+            <li>Take a screenshot or keep this link — you'll show the QR code at the entrance.</li>
+            <li>Each QR code admits <b>one person, once</b>. Don't share it.</li>
+            <li>Food and drinks are sold separately.</li>
+          </ul>
+        </div>
+        <button class="btn ghost block noprint" onclick="print()">Save as PDF / Print</button>`;
+
+      const box = document.getElementById('receipt');
+      if (t.status === 'paid' || t.status === 'checked_in') {
+        if (t.received_at) {
+          box.innerHTML = `<p class="small muted" style="text-align:center">✓ You confirmed receiving this ticket on ${when(t.received_at)}.</p>`;
+        } else {
+          box.innerHTML = `
+            <button class="btn primary block" id="rcv">I've received my ticket</button>
+            <p class="small muted" style="text-align:center;margin:0">Tap to let the organisers know your ticket reached you.</p>`;
+          document.getElementById('rcv').onclick = async (e) => {
+            e.target.disabled = true;
+            const r = await fetch(`/api/public/ticket/${encodeURIComponent(token)}/received`, { method: 'POST' });
+            if (r.ok) load(); else { e.target.disabled = false; alert('Could not confirm, please try again.'); }
+          };
+        }
+      }
+    }
+    load();
+  </script>
+</body>
+</html>
