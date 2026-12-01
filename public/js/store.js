@@ -62,7 +62,9 @@ export function onStaff(cb) {
   return onAuthStateChanged(auth, async (user) => {
     if (!user) { profile = null; return cb(null); }
     if (setupInProgress) await setupInProgress.catch(() => {});
-    const s = await getDoc(doc(db, 'staff', user.uid)).catch(() => null);
+    let s;
+    try { s = await withTimeout(getDoc(doc(db, 'staff', user.uid))); }
+    catch (e) { if (e.code === 'timeout' || e.code === 'unavailable') return cb(null, null, e); s = null; }
     if (!s || !s.exists() || !s.data().active) {
       profile = null;
       await signOut(auth);
@@ -88,8 +90,14 @@ export async function changeMyPassword(current, next) {
   await updatePassword(u, next);
 }
 
+// Firestore retries quietly forever when it can't connect (no internet, or the database
+// was never created), so give up after a while and let the UI explain.
+export function withTimeout(promise, ms = 10000) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(Object.assign(
+    new Error('Could not reach the database'), { code: 'timeout' })), ms))]);
+}
 export async function needsSetup() {
-  const s = await getDoc(doc(db, 'meta', 'setup'));
+  const s = await withTimeout(getDoc(doc(db, 'meta', 'setup')));
   return !s.exists();
 }
 export function runFirstSetup(name, email, password) {

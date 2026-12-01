@@ -58,9 +58,25 @@ const TABS = [
 ];
 
 // ------------------------------------------------------------------ login & first-time setup
+function renderOffline(err) {
+  app.innerHTML = `
+    <div class="login">
+      ${logo()}
+      <div class="sub">TICKET DESK</div>
+      <div class="card stack" style="max-width:360px">
+        <b>Can't reach the ticket database</b>
+        <p class="small muted" style="margin:0">Check your internet connection and try again.</p>
+        <p class="small muted" style="margin:0"><b>Organisers:</b> if this keeps happening, check that <b>Firestore Database</b> and <b>Email/Password sign-in</b> are both enabled in the Firebase console, and that the security rules are published.</p>
+        <p class="small muted mono" style="margin:0">${esc(err?.code || err?.message || '')}</p>
+        <button class="btn primary block" id="retry">Retry</button>
+      </div>
+    </div>`;
+  $('#retry').onclick = () => location.reload();
+}
 async function renderLogin(message) {
   stopScanner();
-  const setup = await S.needsSetup().catch(() => false);
+  let setup;
+  try { setup = await S.needsSetup(); } catch (e) { console.error(e); return renderOffline(e); }
   app.innerHTML = `
     <div class="login">
       ${logo()}
@@ -649,8 +665,9 @@ function route() {
 }
 const homeFor = (role) => (role === 'gate' ? 'gate' : role === 'sales' ? 'sell' : 'home');
 window.addEventListener('hashchange', route);
-S.onStaff((profile, message) => {
+S.onStaff((profile, message, connectionError) => {
   me = profile;
+  if (connectionError) return renderOffline(connectionError);
   if (!me) return renderLogin(message);
   if (!location.hash) history.replaceState(null, '', '#' + homeFor(me.role));
   route();

@@ -45,7 +45,10 @@
     async function load() {
       if (!/^[A-Za-z0-9]{8,32}$/.test(token)) return notFound();
       let snap;
-      try { snap = await getDoc(doc(db, 'passes', token)); }
+      try {
+        snap = await Promise.race([getDoc(doc(db, 'passes', token)),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000))]);
+      }
       catch { root.innerHTML = '<p class="muted">Could not load your ticket. Check your internet connection and refresh.</p>'; return; }
       if (!snap.exists()) return notFound();
       const t = { token, ...snap.data() };
