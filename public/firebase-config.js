@@ -14,7 +14,7 @@ export const firebaseConfig = {
 
 // Firestore database ID. Leave as '(default)' unless you gave the database another name
 // when creating it (shown at the top of Firebase console → Firestore Database).
-export const DATABASE_ID = '(default)';
+export const DATABASE_ID = 'default';
 
 // Optional: the address printed inside QR codes and ticket links,
 // e.g. 'https://foodgo-tickets.vercel.app'. Leave empty to use the current site address.
