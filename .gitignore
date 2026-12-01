@@ -4,3 +4,5 @@ data/
 *-debug.log
 .firebase/
 .vercel/
+.vercel
+.env*

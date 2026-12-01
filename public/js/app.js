@@ -19,6 +19,17 @@ function toast(msg, err = false) {
 }
 function fail(e) {
   console.error(e);
+  // A missing Firestore index: Firebase's error carries a one-click link that creates it.
+  const indexUrl = e.code === 'failed-precondition' && (String(e.message).match(/https:\/\/console\.firebase\.google\.com\/\S+/) || [])[0];
+  if (indexUrl) {
+    document.querySelectorAll('.toast').forEach((t) => t.remove());
+    const el = document.createElement('div');
+    el.className = 'toast err';
+    el.innerHTML = `This screen needs a database index. <a href="${esc(indexUrl)}" target="_blank" rel="noopener" style="color:#fff;text-decoration:underline">Create it in Firebase</a>, wait a few minutes, then try again.`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 20000);
+    return;
+  }
   const msg = e.friendly ? e.message
     : e.code === 'permission-denied' ? "You don't have permission to do that"
     : e.code === 'unavailable' ? 'No connection — check your internet and try again'
