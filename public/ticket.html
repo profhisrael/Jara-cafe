@@ -29,21 +29,31 @@
 </head>
 <body>
   <main class="stack" id="root"><p class="muted">Loading your ticket…</p></main>
-  <script src="/common.js"></script>
-  <script>
-    const { esc, naira, when, slip } = FG;
-    const token = location.pathname.split('/').pop();
+  <script type="module">
+    import { initializeApp, getFirestore, connectFirestoreEmulator, doc, getDoc, writeBatch, serverTimestamp } from '/vendor/public.js';
+    import { firebaseConfig } from '/firebase-config.js';
+    import { esc, when, slip } from '/js/common.js';
+
+    const fb = initializeApp(firebaseConfig);
+    const db = getFirestore(fb);
+    if (firebaseConfig.projectId.startsWith('demo-')) connectFirestoreEmulator(db, location.hostname, 8080);
+
+    const token = location.pathname.split('/').filter(Boolean).pop() || '';
     const root = document.getElementById('root');
+    const notFound = () => (root.innerHTML = `<div class="status bad"><span class="ic">✕</span><div><b>Ticket not found</b><span class="small">This link is not valid. Contact the organisers if you paid for a ticket.</span></div></div>`);
 
     async function load() {
-      const res = await fetch('/api/public/ticket/' + encodeURIComponent(token));
-      if (!res.ok) {
-        root.innerHTML = `<div class="status bad"><span class="ic">✕</span><div><b>Ticket not found</b><span class="small">This link is not valid. Contact the organisers if you paid for a ticket.</span></div></div>`;
-        return;
-      }
-      const t = await res.json();
-      t.token = token;
-      const ev = t.event || {};
+      if (!/^[A-Za-z0-9]{8,32}$/.test(token)) return notFound();
+      let snap;
+      try { snap = await getDoc(doc(db, 'passes', token)); }
+      catch { root.innerHTML = '<p class="muted">Could not load your ticket. Check your internet connection and refresh.</p>'; return; }
+      if (!snap.exists()) return notFound();
+      const t = { token, ...snap.data() };
+      const [catSnap, evSnap] = await Promise.all([
+        getDoc(doc(db, 'categories', t.category_id)), getDoc(doc(db, 'settings', 'event')),
+      ]);
+      const cat = catSnap.data();
+      const ev = evSnap.exists() ? evSnap.data() : {};
       let status;
       if (t.status === 'checked_in') status = `<div class="status bad"><span class="ic">⛔</span><div><b>Already used</b><span class="small">Entered on ${when(t.checked_in_at)}.</span></div></div>`;
       else if (t.status === 'paid') status = `<div class="status ok"><span class="ic">✓</span><div><b>Payment confirmed</b><span class="small">Valid for one entry. Show this QR code at the gate.</span></div></div>`;
@@ -55,7 +65,7 @@
           <div class="n">${esc(ev.name || 'FoodGo Food Festival')}</div>
           ${ev.date || ev.venue ? `<div class="muted small">${[ev.date, ev.venue].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
         </div>
-        ${slip(t)}
+        ${slip(t, cat)}
         ${status}
         <div class="noprint stack" id="receipt"></div>
         <div class="card noprint small muted">
@@ -66,11 +76,12 @@
             <li>Food and drinks are sold separately.</li>
           </ul>
         </div>
-        <button class="btn ghost block noprint" onclick="print()">Save as PDF / Print</button>`;
+        <button class="btn ghost block noprint" id="pr">Save as PDF / Print</button>`;
+      document.getElementById('pr').onclick = () => print();
 
       const box = document.getElementById('receipt');
       if (t.status === 'paid' || t.status === 'checked_in') {
-        if (t.received_at) {
+        if (t.received) {
           box.innerHTML = `<p class="small muted" style="text-align:center">✓ You confirmed receiving this ticket on ${when(t.received_at)}.</p>`;
         } else {
           box.innerHTML = `
@@ -78,8 +89,14 @@
             <p class="small muted" style="text-align:center;margin:0">Tap to let the organisers know your ticket reached you.</p>`;
           document.getElementById('rcv').onclick = async (e) => {
             e.target.disabled = true;
-            const r = await fetch(`/api/public/ticket/${encodeURIComponent(token)}/received`, { method: 'POST' });
-            if (r.ok) load(); else { e.target.disabled = false; alert('Could not confirm, please try again.'); }
+            try {
+              const b = writeBatch(db);
+              const patch = { received: true, received_at: serverTimestamp() };
+              b.update(doc(db, 'passes', token), patch);
+              b.update(doc(db, 'tickets', token), patch);
+              await b.commit();
+              load();
+            } catch { e.target.disabled = false; alert('Could not confirm, please check your connection and try again.'); }
           };
         }
       }

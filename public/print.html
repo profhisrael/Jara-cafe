@@ -17,7 +17,7 @@
     .page .slip .main .logo { font-size: 30px; }
     .page .slip .price { font-size: 44px; }
     .page .slip .cat { font-size: 18px; }
-    .page .slip .stub img { width: 26mm; height: 26mm; }
+    .page .slip .stub .qr { width: 26mm; height: 26mm; }
     .page .slip .stub::before, .page .slip .stub::after { background: #fff; }
     @media screen and (max-width: 820px) { .page { transform-origin: top left; zoom: .45; } }
     @media print {
@@ -32,24 +32,29 @@
 <body>
   <div class="pbar"><b id="info">Loading…</b><button class="btn primary sm" onclick="print()">Print</button></div>
   <div id="pages"></div>
-  <script src="/common.js"></script>
-  <script>
-    (async () => {
-      const p = new URLSearchParams(location.search);
-      const from = Number(p.get('from')) || 1;
-      const to = Number(p.get('to')) || from + 7;
-      const res = await fetch(`/api/tickets?category_id=${encodeURIComponent(p.get('category'))}&limit=3000`);
-      if (!res.ok) { document.getElementById('info').textContent = 'Log in to the ticket desk first, then try again.'; return; }
-      const rows = (await res.json()).filter((t) => t.seq >= from && t.seq <= to && t.status !== 'void');
-      document.getElementById('info').textContent = rows.length
-        ? `${rows.length} tickets · ${rows[0].serial} → ${rows[rows.length - 1].serial}`
-        : 'No tickets in that range — generate them first in Admin.';
-      let html = '';
-      for (let i = 0; i < rows.length; i += 8) {
-        html += `<div class="page">${rows.slice(i, i + 8).map((t) => FG.slip(t, { showHolder: false })).join('')}</div>`;
-      }
-      document.getElementById('pages').innerHTML = html;
-    })();
+  <script type="module">
+    import { slip } from '/js/common.js';
+    import * as S from '/js/store.js';
+    const info = document.getElementById('info');
+    S.onStaff(async (me) => {
+      if (!me) { info.textContent = 'Log in to the ticket desk first, then reload this page.'; return; }
+      try {
+        const p = new URLSearchParams(location.search);
+        const from = Number(p.get('from')) || 1;
+        const to = Math.min(Number(p.get('to')) || from + 7, from + 999);
+        const cats = await S.getCategories();
+        const cat = cats.find((c) => c.id === p.get('category'));
+        const rows = await S.ticketsForPrint(cat.id, from, to);
+        info.textContent = rows.length
+          ? `${rows.length} tickets · ${rows[0].serial} → ${rows[rows.length - 1].serial}`
+          : 'No tickets in that range — generate them first in Admin.';
+        let html = '';
+        for (let i = 0; i < rows.length; i += 8) {
+          html += `<div class="page">${rows.slice(i, i + 8).map((t) => slip(t, cat, { holder: null })).join('')}</div>`;
+        }
+        document.getElementById('pages').innerHTML = html;
+      } catch (e) { info.textContent = 'Could not load tickets: ' + e.message; }
+    });
   </script>
 </body>
 </html>

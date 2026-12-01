@@ -1,0 +1,27 @@
+{
+  "indexes": [
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "received", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "received", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "received", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "received", "order": "ASCENDING" }, { "fieldPath": "sk", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "seq", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "checked_in_at", "order": "DESCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" } ] },
+    { "collectionGroup": "tickets", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "category_id", "order": "ASCENDING" }, { "fieldPath": "received", "order": "ASCENDING" } ] }
+  ],
+  "fieldOverrides": []
+}

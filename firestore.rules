@@ -1,0 +1,148 @@
+rules_version = '2';
+
+// FoodGo tickets — these rules ARE the backend. Every write the app makes is checked here.
+//
+// Collections
+//   meta/setup            exists once the first admin has been created
+//   staff/{uid}           { name, email, role: admin|sales|gate, active }
+//   settings/event        { name, date, venue }                         (public read)
+//   categories/{id}       { name, price, prefix, color, perks, last_seq } (public read)
+//   tickets/{token}       full ticket incl. buyer details              (staff only)
+//   tickets/{token}/log   audit trail                                  (staff only)
+//   passes/{token}        public copy shown on the buyer's ticket page (get by token only)
+
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function staffPath(uid) { return /databases/$(db)/documents/staff/$(uid); }
+    function setupPath() { return /databases/$(db)/documents/meta/setup; }
+    function me() { return get(staffPath(request.auth.uid)).data; }
+    function isStaff() {
+      return signedIn() && exists(staffPath(request.auth.uid)) && me().active == true;
+    }
+    function isAdmin() { return isStaff() && me().role == 'admin'; }
+    // admin can always do what sales / gate can do
+    function can(role) { return isStaff() && (me().role == role || me().role == 'admin'); }
+
+    function newData() { return request.resource.data; }
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+    function statusFrom(a, b) { return resource.data.status == a && newData().status == b; }
+
+    // ---------------------------------------------------------------- setup
+    // The very first person to run setup becomes admin. After that, meta/setup exists
+    // and nobody can make themselves admin again.
+    match /meta/setup {
+      allow get: if true;
+      allow create: if signedIn()
+        && !exists(setupPath())
+        && newData().by == request.auth.uid
+        && getAfter(staffPath(request.auth.uid)).data.role == 'admin';
+    }
+
+    // ---------------------------------------------------------------- staff
+    function validStaff() {
+      return newData().keys().hasOnly(['name', 'email', 'role', 'active', 'created_at'])
+        && newData().name is string && newData().name.size() > 0 && newData().name.size() <= 40
+        && newData().role in ['admin', 'sales', 'gate']
+        && newData().active is bool;
+    }
+    match /staff/{uid} {
+      allow get: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if validStaff() && (
+        isAdmin()
+        || (signedIn() && request.auth.uid == uid
+            && !exists(setupPath()) && existsAfter(setupPath())
+            && newData().role == 'admin' && newData().active == true)
+      );
+      // admins manage staff, but can't lock themselves out
+      allow update: if isAdmin() && validStaff()
+        && (uid != request.auth.uid || (newData().role == 'admin' && newData().active == true));
+    }
+
+    // ---------------------------------------------------------------- public config
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /categories/{id} {
+      allow read: if true;
+      allow create: if isAdmin() && newData().price is int && newData().last_seq == 0;
+      // last_seq may only move forward (it reserves serial numbers)
+      allow update: if isAdmin() && newData().price == resource.data.price
+        && newData().prefix == resource.data.prefix
+        && newData().last_seq >= resource.data.last_seq;
+    }
+
+    // ---------------------------------------------------------------- tickets (private)
+    match /tickets/{token} {
+      allow read: if isStaff();
+
+      allow create: if isAdmin()
+        && newData().status == 'unsold'
+        && newData().received == false
+        && newData().serial is string;
+
+      allow update: if
+        // 1. Sales confirms payment: unsold -> paid, stamped with who and when
+        (can('sales') && statusFrom('unsold', 'paid')
+          && newData().paid_by == request.auth.uid
+          && newData().paid_at == request.time
+          && newData().buyer_name is string && newData().buyer_name.size() > 0
+          && newData().amount_paid is int && newData().amount_paid >= 0
+          && changedOnly(['status', 'buyer_name', 'buyer_lc', 'buyer_phone', 'phone_norm', 'buyer_email',
+                          'payment_method', 'payment_ref', 'amount_paid', 'paid_at', 'paid_by',
+                          'paid_by_name', 'note']))
+        // 2. Gate admits: paid -> checked_in, once only
+        || (can('gate') && statusFrom('paid', 'checked_in')
+          && newData().checked_in_by == request.auth.uid
+          && newData().checked_in_at == request.time
+          && changedOnly(['status', 'checked_in_at', 'checked_in_by', 'checked_in_by_name']))
+        // 3. Buyer (no login, holds the secret link) confirms they received the ticket
+        || (resource.data.status in ['paid', 'checked_in']
+          && resource.data.received == false
+          && newData().received == true
+          && newData().received_at == request.time
+          && changedOnly(['received', 'received_at']))
+        // 4. Admin corrections (undo sale / void) — but a used ticket stays used
+        || (isAdmin() && resource.data.status != 'checked_in'
+          && newData().status in ['unsold', 'paid', 'void']
+          && newData().serial == resource.data.serial
+          && newData().category_id == resource.data.category_id);
+
+      allow delete: if false;
+
+      match /log/{id} {
+        allow read: if isStaff();
+        allow create: if isStaff() && newData().by == request.auth.uid && newData().at == request.time;
+      }
+    }
+
+    // ---------------------------------------------------------------- passes (public)
+    // Only fetchable by exact token (the secret in the buyer's link); cannot be listed.
+    match /passes/{token} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && newData().status == 'unsold';
+      allow update: if
+        (can('sales') && statusFrom('unsold', 'paid')
+          && newData().paid_at == request.time
+          && changedOnly(['status', 'holder', 'paid_at']))
+        || (can('gate') && statusFrom('paid', 'checked_in')
+          && newData().checked_in_at == request.time
+          && changedOnly(['status', 'checked_in_at']))
+        || (resource.data.status in ['paid', 'checked_in']
+          && resource.data.received == false
+          && newData().received == true
+          && newData().received_at == request.time
+          && changedOnly(['received', 'received_at']))
+        || (isAdmin() && resource.data.status != 'checked_in'
+          && newData().status in ['unsold', 'paid', 'void']
+          && newData().serial == resource.data.serial);
+      allow delete: if false;
+    }
+  }
+}
