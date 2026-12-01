@@ -1,4 +1,4 @@
-# FoodGo Food Festival — Ticket System
+# Food Co Food Festival — Ticket System
 
 A mobile-friendly web app for selling, confirming and checking in festival tickets.
 **No server to run:** the pages are hosted on **Vercel** (free) and the data lives in **Firebase**

@@ -17,5 +17,5 @@ export const firebaseConfig = {
 export const DATABASE_ID = 'default';
 
 // Optional: the address printed inside QR codes and ticket links,
-// e.g. 'https://foodgo-tickets.vercel.app'. Leave empty to use the current site address.
+// e.g. 'https://jara-cafe.vercel.app'. Leave empty to use the current site address.
 export const PUBLIC_URL = '';

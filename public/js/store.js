@@ -116,7 +116,7 @@ async function doFirstSetup(name, email, password) {
     const { id, ...rest } = c;
     b2.set(doc(db, 'categories', id), { ...rest, last_seq: 0 });
   }
-  b2.set(doc(db, 'settings', 'event'), { name: 'FoodGo Food Festival', date: '', venue: '' });
+  b2.set(doc(db, 'settings', 'event'), { name: 'Food Co Food Festival', date: '', venue: '' });
   await b2.commit();
 }
 
@@ -153,7 +153,7 @@ export const sendReset = (email) => sendPasswordResetEmail(auth, email);
 // ------------------------------------------------------------------ settings & categories
 export async function getEvent() {
   const s = await getDoc(doc(db, 'settings', 'event'));
-  return s.exists() ? s.data() : { name: 'FoodGo Food Festival', date: '', venue: '' };
+  return s.exists() ? s.data() : { name: 'Food Co Food Festival', date: '', venue: '' };
 }
 export const saveEvent = (e) => setDoc(doc(db, 'settings', 'event'), {
   name: clean(e.name) || '', date: clean(e.date) || '', venue: clean(e.venue) || '',

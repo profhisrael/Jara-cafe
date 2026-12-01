@@ -1,4 +1,4 @@
-/* FoodGo Tickets — staff app (sell, confirm payment, gate check-in, admin). */
+/* Food Co Tickets — staff app (sell, confirm payment, gate check-in, admin). */
 import { esc, naira, when, logo, slip, waPhone, shareText, ticketUrl } from '/js/common.js';
 import * as S from '/js/store.js';
 
@@ -243,7 +243,7 @@ function shareButtons(t) {
     <a class="btn wa block" target="_blank" rel="noopener" href="https://wa.me/${phone}?text=${encodeURIComponent(text)}">Send on WhatsApp${phone ? '' : ' (choose chat)'}</a>
     <div class="row">
       ${t.buyer_phone ? `<a class="btn grow" href="sms:${esc(t.buyer_phone)}?&body=${encodeURIComponent(text)}">SMS</a>` : ''}
-      ${t.buyer_email ? `<a class="btn grow" href="mailto:${esc(t.buyer_email)}?subject=${encodeURIComponent('Your FoodGo ticket ' + t.serial)}&body=${encodeURIComponent(text)}">Email</a>` : ''}
+      ${t.buyer_email ? `<a class="btn grow" href="mailto:${esc(t.buyer_email)}?subject=${encodeURIComponent('Your Food Co ticket ' + t.serial)}&body=${encodeURIComponent(text)}">Email</a>` : ''}
       <button class="btn grow" data-copy="${esc(link)}">Copy link</button>
     </div>
     <a class="btn ghost block" target="_blank" rel="noopener" href="${esc(link)}">Open digital ticket</a>`;
@@ -639,7 +639,7 @@ async function viewAdmin() {
       const csv = await S.exportCsv();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-      a.download = `foodgo-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `foodco-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
     } catch (err) { fail(err); }
   };

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0b0b" />
   <meta name="robots" content="noindex" />
-  <title>Your FoodGo Ticket</title>
+  <title>Your Food Co Ticket</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
@@ -65,7 +65,7 @@
 
       root.innerHTML = `
         <div class="event">
-          <div class="n">${esc(ev.name || 'FoodGo Food Festival')}</div>
+          <div class="n">${esc(ev.name || 'Food Co Food Festival')}</div>
           ${ev.date || ev.venue ? `<div class="muted small">${[ev.date, ev.venue].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
         </div>
         ${slip(t, cat)}
