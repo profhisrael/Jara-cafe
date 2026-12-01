@@ -7,12 +7,12 @@ import {
   query, where, orderBy, limit, startAfter, runTransaction, writeBatch, serverTimestamp,
   getAggregateFromServer, count, sum,
 } from '/vendor/staff.js';
-import { firebaseConfig, PUBLIC_URL } from '/firebase-config.js';
+import { firebaseConfig, PUBLIC_URL, DATABASE_ID } from '/firebase-config.js';
 
 const EMULATOR = firebaseConfig.projectId.startsWith('demo-');
 const fbApp = initializeApp(firebaseConfig);
 export const auth = getAuth(fbApp);
-const db = getFirestore(fbApp);
+const db = DATABASE_ID && DATABASE_ID !== '(default)' ? getFirestore(fbApp, DATABASE_ID) : getFirestore(fbApp);
 if (EMULATOR) {
   const host = location.hostname;
   connectAuthEmulator(auth, `http://${host}:9099`, { disableWarnings: true });

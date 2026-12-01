@@ -31,11 +31,11 @@
   <main class="stack" id="root"><p class="muted">Loading your ticket…</p></main>
   <script type="module">
     import { initializeApp, getFirestore, connectFirestoreEmulator, doc, getDoc, writeBatch, serverTimestamp } from '/vendor/public.js';
-    import { firebaseConfig } from '/firebase-config.js';
+    import { firebaseConfig, DATABASE_ID } from '/firebase-config.js';
     import { esc, when, slip } from '/js/common.js';
 
     const fb = initializeApp(firebaseConfig);
-    const db = getFirestore(fb);
+    const db = DATABASE_ID && DATABASE_ID !== '(default)' ? getFirestore(fb, DATABASE_ID) : getFirestore(fb);
     if (firebaseConfig.projectId.startsWith('demo-')) connectFirestoreEmulator(db, location.hostname, 8080);
 
     const token = location.pathname.split('/').filter(Boolean).pop() || '';
