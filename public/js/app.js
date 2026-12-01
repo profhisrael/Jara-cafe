@@ -143,7 +143,7 @@ async function viewHome() {
         const pct = (n) => (c.total ? (n / c.total) * 100 : 0);
         return `
         <div class="cat-row">
-          <div class="name"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)} <span class="muted small mono">${esc(c.prefix)}</span></div>
+          <div class="name"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)} <span class="muted small mono">${esc(S.codeOf(c))}</span></div>
           <div class="price">${naira(c.price)}</div>
           <div class="bar">
             <span style="width:${pct(c.checked_in)}%;background:var(--green)"></span>
@@ -152,7 +152,7 @@ async function viewHome() {
           <div class="legend">
             <span><i class="dot" style="background:var(--green)"></i>${c.checked_in} in</span>
             <span><i class="dot" style="background:${esc(c.color)}"></i>${c.paid} paid, not in</span>
-            <span><i class="dot" style="background:#444"></i>${c.unsold} unsold</span>
+            <span><i class="dot" style="background:#444"></i>${c.unsold} unsold${c.paper_left ? ` (${c.paper_left} paper)` : ''}</span>
             <span>${naira(c.revenue)}</span>
           </div>
         </div>`;
@@ -172,18 +172,25 @@ async function viewSell(prefillSerial) {
   loading('sell');
   cats = await S.getStats();
   let catId = sessionStorage.getItem('fg_cat') || null;
+  let mode = prefillSerial ? 'paper' : (sessionStorage.getItem('fg_mode') || 'digital');
   $('#view').innerHTML = `
     <h1>Confirm payment</h1>
-    <p class="muted small" style="margin-top:-8px">Record a buyer's payment. They get a digital ticket with a unique serial number and QR code.</p>
+    <div class="chips" id="mode" style="margin:-4px 0 12px">
+      <button type="button" class="chip" data-k="digital">Digital ticket</button>
+      <button type="button" class="chip" data-k="paper">Paper ticket</button>
+    </div>
+    <p class="muted small" id="modehelp" style="margin-top:0"></p>
     <div class="catpick" id="cp">
       ${cats.map((c) => `
-        <button type="button" data-id="${c.id}" style="--c:${esc(c.color)}" ${c.unsold ? '' : 'disabled'}>
+        <button type="button" data-id="${c.id}" style="--c:${esc(c.color)}" ${c.digital_left ? '' : 'disabled'}>
           <div class="p">${naira(c.price)}</div>
           <div class="n">${esc(c.name)}</div>
-          <div class="l">${c.unsold} left</div>
+          <div class="l">${c.digital_left} digital left</div>
         </button>`).join('')}
     </div>
     <form id="sf" class="card stack" style="margin-top:14px">
+      <div class="field" id="serialbox"><label for="bs">Serial printed on the paper ticket *</label>
+        <input id="bs" class="mono" value="${esc(prefillSerial || '')}" placeholder="e.g. FC-0120" autocapitalize="characters" autocomplete="off" /></div>
       <div class="field"><label for="bn">Buyer's full name *</label><input id="bn" required maxlength="80" autocomplete="off" /></div>
       <div class="field"><label for="bp">Phone (WhatsApp)</label><input id="bp" type="tel" inputmode="tel" placeholder="0803 000 0000" maxlength="30" /></div>
       <div class="field"><label for="be">Email (optional)</label><input id="be" type="email" maxlength="120" /></div>
@@ -194,33 +201,51 @@ async function viewSell(prefillSerial) {
         </div>
       </div>
       <div class="field"><label for="br">Payment reference / sender name</label><input id="br" maxlength="80" placeholder="Transfer ref, POS slip no…" /></div>
-      <details ${prefillSerial ? 'open' : ''}>
+      <details>
         <summary class="muted small" style="cursor:pointer">More options</summary>
-        <div class="field" style="margin-top:10px"><label for="bs">Specific serial (for a pre-printed paper ticket)</label><input id="bs" class="mono" value="${esc(prefillSerial || '')}" placeholder="e.g. FG02-0015 — leave empty to auto-assign" /></div>
-        <div class="field"><label for="ba">Amount received (₦)</label><input id="ba" type="number" inputmode="numeric" min="0" placeholder="Defaults to ticket price" /></div>
+        <div class="field" style="margin-top:10px"><label for="ba">Amount received (₦)</label><input id="ba" type="number" inputmode="numeric" min="0" placeholder="Defaults to ticket price" /></div>
         <div class="field"><label for="bnote">Note</label><input id="bnote" maxlength="200" /></div>
       </details>
       <button class="btn primary block" id="sb" type="submit">Confirm payment & issue ticket</button>
     </form>`;
 
+  const label = () => {
+    const c = cats.find((x) => x.id === catId);
+    $('#sb').textContent = mode === 'paper' ? 'Confirm payment for this paper ticket'
+      : c ? `Confirm ${naira(c.price)} payment & issue ticket` : 'Confirm payment & issue ticket';
+  };
+  const setMode = (m) => {
+    mode = m;
+    sessionStorage.setItem('fg_mode', m);
+    document.querySelectorAll('#mode .chip').forEach((b) => b.classList.toggle('on', b.dataset.k === m));
+    $('#cp').classList.toggle('hidden', m === 'paper');
+    $('#serialbox').classList.toggle('hidden', m !== 'paper');
+    $('#bs').required = m === 'paper';
+    $('#modehelp').innerHTML = m === 'paper'
+      ? 'For a <b>paper ticket</b> you sold or already handed out. Type the serial printed on it. The price comes from the serial. If you don’t know who has it, put “Paper ticket” as the name.'
+      : 'For someone who paid but has <b>no ticket yet</b>. The app gives them the next free digital serial (never one printed on paper) and you send it on WhatsApp.';
+    label();
+  };
   const pick = (id) => {
     catId = id;
     sessionStorage.setItem('fg_cat', id || '');
     document.querySelectorAll('#cp button').forEach((b) => b.classList.toggle('on', b.dataset.id === id));
-    const c = cats.find((x) => x.id === id);
-    $('#sb').textContent = c ? `Confirm ${naira(c.price)} payment & issue ticket` : 'Confirm payment & issue ticket';
+    label();
   };
+  $('#mode').addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (b) setMode(b.dataset.k); });
   $('#cp').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pick(b.dataset.id); });
-  pick(cats.find((c) => c.id === catId && c.unsold) ? catId : null);
+  pick(cats.find((c) => c.id === catId && c.digital_left) ? catId : null);
+  setMode(mode);
 
   $('#sf').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const serial = $('#bs').value.trim();
-    if (!catId && !serial) return toast('Pick a ticket category first', true);
+    const serial = mode === 'paper' ? $('#bs').value.trim() : '';
+    if (mode === 'paper' && !serial) return toast('Type the serial printed on the ticket', true);
+    if (mode === 'digital' && !catId) return toast('Pick a ticket price first', true);
     const c = cats.find((x) => x.id === catId);
     const method = document.querySelector('input[name=pm]:checked').value;
-    const label = serial ? `ticket ${serial}` : `${c.name} (${naira(c.price)})`;
-    if (!confirm(`Confirm payment received by ${method} for ${label}?\n\nBuyer: ${$('#bn').value.trim()}`)) return;
+    const what = serial ? `paper ticket ${serial.toUpperCase()}` : `${c.name} (${naira(c.price)})`;
+    if (!confirm(`Confirm payment received by ${method} for ${what}?\n\nBuyer: ${$('#bn').value.trim()}`)) return;
     $('#sb').disabled = true;
     try {
       const t = await S.sell({
@@ -228,7 +253,7 @@ async function viewSell(prefillSerial) {
         buyer_name: $('#bn').value, buyer_phone: $('#bp').value, buyer_email: $('#be').value,
         payment_method: method, payment_ref: $('#br').value, amount_paid: $('#ba').value, note: $('#bnote').value,
       });
-      sessionStorage.setItem('fg_cat', t.category_id);
+      if (!serial) sessionStorage.setItem('fg_cat', t.category_id);
       showIssued(t);
     } catch (err) { fail(err); } finally { const b = $('#sb'); if (b) b.disabled = false; }
   });
@@ -257,7 +282,9 @@ function showIssued(t) {
       <div class="row"><span class="badge checked_in">Payment confirmed</span><span class="muted small">${when(t.paid_at)}</span></div>
       <h1 style="margin:0">Ticket issued to ${esc(t.buyer_name)}</h1>
       ${slip(t, catOf(t))}
-      <p class="muted small">Send the ticket link to the buyer. When they open it and tap <b>“I've received my ticket”</b>, it shows as <span class="badge received">received</span> here.</p>
+      <p class="muted small">${t.paper
+        ? 'Paper ticket recorded as paid — they can enter with it. If you like, also send them the digital copy below.'
+        : 'Send the ticket link to the buyer. When they open it and tap <b>“I’ve received my ticket”</b>, it shows as <span class="badge received">received</span> here.'}</p>
       ${shareButtons(t)}
       <button class="btn primary block" id="again">Sell another ticket</button>
     </div>`;
@@ -272,6 +299,7 @@ const STATUS_FILTERS = [
   ['checked_in', 'Checked in'], ['unsold', 'Unsold'], ['void', 'Void'],
 ];
 const statusBadges = (t) => `
+  ${t.paper ? '<span class="badge unsold">paper</span>' : ''}
   <span class="badge ${t.status}">${t.status.replace('_', ' ')}</span>
   ${t.received && t.status === 'paid' ? '<span class="badge received">received</span>' : ''}`;
 
@@ -406,7 +434,7 @@ async function viewGate() {
     <div id="reader"></div>
     <div class="row" style="margin-top:10px"><button class="btn green grow" id="startcam">Start camera</button></div>
     <form id="mf" class="row" style="margin-top:12px">
-      <input id="mref" class="grow mono" placeholder="Or type serial, e.g. FG05-12" autocapitalize="characters" />
+      <input id="mref" class="grow mono" placeholder="Or type serial, e.g. FC-0120" autocapitalize="characters" />
       <button class="btn primary">Check</button>
     </form>
     <h2>Recently admitted</h2>
@@ -508,15 +536,22 @@ function resume() {
 async function viewAdmin() {
   loading('admin');
   const [ev, staff] = await Promise.all([S.getEvent(), S.listStaff(), S.getStats().then((c) => (cats = c))]);
+  await S.adoptDefaultCodes().catch(console.error);
   $('#view').innerHTML = `
     <h1>Admin</h1>
 
     <h2>Generate ticket serials</h2>
     <form id="gf" class="card stack">
-      <p class="muted small" style="margin:0">Creates new unsold tickets with unique serial numbers and QR codes. Numbers continue from the last one in each category.</p>
-      <div class="field"><label for="gc">Category</label>
-        <select id="gc">${cats.map((c) => `<option value="${c.id}">${naira(c.price)} — ${esc(c.name)} (${esc(c.prefix)}, ${c.last_seq || 0} made)</option>`).join('')}</select></div>
+      <p class="muted small" style="margin:0">Adds serial numbers to the system. Nothing is printed. Numbers continue from the last one made at that price.</p>
+      <div class="field"><label for="gc">Price</label>
+        <select id="gc">${cats.map((c) => `<option value="${c.id}">${naira(c.price)} — ${esc(c.name)} (${esc(S.codeOf(c))}, ${c.last_seq || 0} made)</option>`).join('')}</select></div>
+      <div class="field"><label>These serials are for</label>
+        <div class="pay-methods">
+          <label><input type="radio" name="gk" value="paper" checked /><span>Paper tickets I printed</span></label>
+          <label><input type="radio" name="gk" value="digital" /><span>Digital tickets</span></label>
+        </div></div>
       <div class="field"><label for="gq">How many?</label><input id="gq" type="number" min="1" max="2000" value="100" inputmode="numeric" /></div>
+      <p class="muted small" style="margin:0" id="gprev"></p>
       <button class="btn primary block" id="gb">Generate</button>
     </form>
 
@@ -536,7 +571,9 @@ async function viewAdmin() {
     <div class="stack" id="catedit">
       ${cats.map((c) => `
         <form class="card stack" data-id="${c.id}">
-          <div class="row"><b class="grow" style="color:${esc(c.color)}">${naira(c.price)}</b><span class="muted small mono">${esc(c.prefix)}-0001</span></div>
+          <div class="row"><b class="grow" style="color:${esc(c.color)}">${naira(c.price)}</b><span class="muted small mono">${esc(S.codeOf(c))}-0001</span></div>
+          <div class="field"><label>Serial code ${c.last_seq ? '(locked — serials already made)' : '(letters/numbers before the dash)'}</label>
+            <input name="code" class="mono" value="${esc(S.codeOf(c))}" maxlength="8" autocapitalize="characters" ${c.last_seq ? 'disabled' : ''} /></div>
           <div class="row">
             <div class="field grow"><label>Name on ticket</label><input name="name" value="${esc(c.name)}" maxlength="40" /></div>
             <div class="field" style="margin-top:0;width:64px"><label>Colour</label><input name="color" type="color" value="${esc(c.color)}" style="padding:4px;height:50px" /></div>
@@ -587,21 +624,35 @@ async function viewAdmin() {
     <h2>Records</h2>
     <button class="btn block" id="csv">Download all tickets (CSV)</button>`;
 
+  const genPreview = () => {
+    const c = cats.find((x) => x.id === $('#gc').value);
+    const qty = Math.max(0, Math.floor(Number($('#gq').value) || 0));
+    const paper = document.querySelector('input[name=gk]:checked').value === 'paper';
+    const num = (n) => `${S.codeOf(c)}-${String(n).padStart(4, '0')}`;
+    const from = (c.last_seq || 0) + 1;
+    return qty ? `This creates ${qty} ${paper ? 'PAPER' : 'DIGITAL'} ${naira(c.price)} serials: ${num(from)} to ${num(from + qty - 1)}.`
+      + (paper ? ' They will only be sold when you type their serial (Sell → Paper ticket).' : ' The Sell screen hands these out automatically.') : '';
+  };
+  const showPreview = () => { $('#gprev').textContent = genPreview(); };
+  ['#gc', '#gq'].forEach((id) => $(id).addEventListener('input', showPreview));
+  document.querySelectorAll('input[name=gk]').forEach((r) => r.addEventListener('change', showPreview));
+  showPreview();
   $('#gf').addEventListener('submit', async (e) => {
     e.preventDefault();
     const c = cats.find((x) => x.id === $('#gc').value);
     const qty = Number($('#gq').value);
-    if (!confirm(`Create ${qty} new ${naira(c.price)} tickets?`)) return;
+    const paper = document.querySelector('input[name=gk]:checked').value === 'paper';
+    if (!confirm(`${genPreview()}\n\nContinue?`)) return;
     $('#gb').disabled = true; $('#gb').textContent = 'Generating…';
     try {
-      const r = await S.generate(c.id, qty);
+      const r = await S.generate(c.id, qty, paper);
       toast(`Created ${r.created}: ${r.first} → ${r.last}`);
       viewAdmin().catch(fail);
     } catch (err) { fail(err); $('#gb').disabled = false; $('#gb').textContent = 'Generate'; }
   });
   document.querySelectorAll('#catedit form').forEach((f) => f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { await S.updateCategory(f.dataset.id, Object.fromEntries(new FormData(f))); toast('Saved'); } catch (err) { fail(err); }
+    try { await S.updateCategory(f.dataset.id, Object.fromEntries(new FormData(f))); toast('Saved'); viewAdmin().catch(fail); } catch (err) { fail(err); }
   }));
   $('#ef').addEventListener('submit', async (e) => {
     e.preventDefault();

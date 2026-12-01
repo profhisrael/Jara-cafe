@@ -20,11 +20,11 @@ if (EMULATOR) {
 }
 
 export const DEFAULT_CATEGORIES = [
-  { id: 'p2000', name: 'Access Pass', price: 2000, prefix: 'FG02', color: '#FDB913', perks: 'Entry to the festival grounds' },
-  { id: 'p5000', name: 'Classic', price: 5000, prefix: 'FG05', color: '#F7931E', perks: 'Entry + 1 drink' },
-  { id: 'p13000', name: 'Premium', price: 13000, prefix: 'FG13', color: '#E4572E', perks: 'Entry + food voucher + drink' },
-  { id: 'p15000', name: 'Gold', price: 15000, prefix: 'FG15', color: '#D4AF37', perks: 'Entry + food voucher + 2 drinks' },
-  { id: 'p40000', name: 'VIP', price: 40000, prefix: 'FG40', color: '#B388FF', perks: 'VIP lounge, priority entry, food & drinks' },
+  { id: 'p2000', name: 'Access Pass', price: 2000, prefix: 'FC', color: '#FDB913', perks: 'Entry to the festival grounds' },
+  { id: 'p5000', name: 'Classic', price: 5000, prefix: 'FC5', color: '#F7931E', perks: 'Entry + 1 drink' },
+  { id: 'p13000', name: 'Premium', price: 13000, prefix: 'FC13', color: '#E4572E', perks: 'Entry + food voucher + drink' },
+  { id: 'p15000', name: 'Gold', price: 15000, prefix: 'FC15', color: '#D4AF37', perks: 'Entry + food voucher + 2 drinks' },
+  { id: 'p40000', name: 'VIP', price: 40000, prefix: 'FC40', color: '#B388FF', perks: 'VIP lounge, priority entry, food & drinks' },
 ];
 
 // ------------------------------------------------------------------ utils
@@ -160,16 +160,36 @@ export const saveEvent = (e) => setDoc(doc(db, 'settings', 'event'), {
 });
 
 let catCache = [];
+// The serial code printed before the number (e.g. FC in FC-0120). `code` can be edited
+// until the first serial is generated; older setups only have `prefix`.
+export const codeOf = (c) => c.code || c.prefix;
+const DEFAULT_CODE = Object.fromEntries(DEFAULT_CATEGORIES.map((c) => [c.id, c.prefix]));
 export const catMap = () => Object.fromEntries(catCache.map((c) => [c.id, c]));
 export async function getCategories() {
   const s = await getDocs(collection(db, 'categories'));
   catCache = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.price - b.price);
   return catCache;
 }
-export async function updateCategory(id, { name, color, perks }) {
-  await updateDoc(doc(db, 'categories', id), {
-    name: clean(name, 40) || 'Ticket', color: clean(color, 9) || '#FDB913', perks: String(perks || '').slice(0, 200),
-  });
+export async function updateCategory(id, { name, color, perks, code }) {
+  const patch = { name: clean(name, 40) || 'Ticket', color: clean(color, 9) || '#FDB913', perks: String(perks || '').slice(0, 200) };
+  if (code != null) {
+    const cur = catCache.find((c) => c.id === id);
+    const want = String(code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (!want) throw err('Serial code needs at least one letter or number');
+    if (want !== codeOf(cur || {})) {
+      if (cur?.last_seq) throw err('Serial code can’t change after tickets have been generated');
+      if (catCache.some((c) => c.id !== id && codeOf(c) === want)) throw err('Another price already uses that code');
+      patch.code = want;
+    }
+  }
+  await updateDoc(doc(db, 'categories', id), patch);
+}
+// Admins: categories created before the FC codes existed, with nothing generated yet,
+// get switched to the new codes automatically.
+export async function adoptDefaultCodes() {
+  const todo = catCache.filter((c) => !c.code && !c.last_seq && DEFAULT_CODE[c.id] && c.prefix !== DEFAULT_CODE[c.id]);
+  await Promise.all(todo.map((c) => updateDoc(doc(db, 'categories', c.id), { code: DEFAULT_CODE[c.id] })
+    .then(() => { c.code = DEFAULT_CODE[c.id]; })));
 }
 
 // Counts per category (aggregation queries: cheap, 1 read per 1000 tickets counted).
@@ -182,12 +202,12 @@ export async function getStats() {
     const n = (...w) => getAggregateFromServer(query(...base, ...w), { n: count() }).then((r) => r.data().n);
     const amt = (st) => getAggregateFromServer(query(...base, where('status', '==', st)), { a: sum('amount_paid') })
       .then((r) => r.data().a || 0);
-    const [unsold, paid, inside, voided, received, paidAmt, insideAmt] = await Promise.all([
-      n(where('status', '==', 'unsold')), n(where('status', '==', 'paid')), n(where('status', '==', 'checked_in')),
+    const [unsold, digitalLeft, paid, inside, voided, received, paidAmt, insideAmt] = await Promise.all([
+      n(where('status', '==', 'unsold')), n(where('status', '==', 'unsold'), where('paper', '==', false)), n(where('status', '==', 'paid')), n(where('status', '==', 'checked_in')),
       n(where('status', '==', 'void')), n(where('received', '==', true)), amt('paid'), amt('checked_in'),
     ]);
     Object.assign(c, {
-      unsold, paid, checked_in: inside, void: voided, received,
+      unsold, digital_left: digitalLeft, paper_left: unsold - digitalLeft, paid, checked_in: inside, void: voided, received,
       total: unsold + paid + inside + voided, revenue: paidAmt + insideAmt,
     });
   }));
@@ -195,7 +215,7 @@ export async function getStats() {
 }
 
 // ------------------------------------------------------------------ generate serials
-export async function generate(categoryId, qty) {
+export async function generate(categoryId, qty, paper = false) {
   qty = Math.floor(qty);
   if (!(qty >= 1 && qty <= 2000)) throw err('Quantity must be 1–2000');
   const cref = doc(db, 'categories', categoryId);
@@ -211,9 +231,9 @@ export async function generate(categoryId, qty) {
     const b = writeBatch(db);
     for (let seq = start + i; seq < start + Math.min(i + 200, qty); seq++) {
       const token = newToken();
-      const serial = `${cat.prefix}-${String(seq).padStart(4, '0')}`;
+      const serial = `${codeOf(cat)}-${String(seq).padStart(4, '0')}`;
       b.set(tRef(token), {
-        serial, category_id: categoryId, seq, sk: cat.price * 100000 + seq, status: 'unsold', received: false,
+        serial, category_id: categoryId, seq, sk: cat.price * 100000 + seq, status: 'unsold', received: false, paper: !!paper,
         created_at: serverTimestamp(),
       });
       b.set(pRef(token), { serial, category_id: categoryId, status: 'unsold', received: false });
@@ -234,10 +254,14 @@ export async function findTicket(ref) {
     const s = await getDoc(tRef(ref)).catch(() => null);
     if (s && s.exists()) return fromSnap(s);
   }
-  let serial = ref.toUpperCase().replace(/\s+/g, '');
-  const sm = serial.match(/^([A-Z]+\d+)-?(\d+)$/);
-  if (sm) serial = `${sm[1]}-${sm[2].padStart(4, '0')}`;
-  const q = await getDocs(query(ticketsCol, where('serial', '==', serial), limit(1)));
+  // Accept FC-0120, fc-120, FC 120, FC0120 …
+  const raw = ref.toUpperCase().replace(/\s+/g, '');
+  const forms = new Set([raw]);
+  const dashed = raw.match(/^([A-Z][A-Z0-9]*)-(\d+)$/);
+  if (dashed) forms.add(`${dashed[1]}-${dashed[2].padStart(4, '0')}`);
+  const plain = raw.match(/^([A-Z]+)(\d+)$/);
+  if (plain) forms.add(`${plain[1]}-${plain[2].padStart(4, '0')}`);
+  const q = await getDocs(query(ticketsCol, where('serial', 'in', [...forms]), limit(1)));
   return q.empty ? null : fromSnap(q.docs[0]);
 }
 
@@ -246,7 +270,7 @@ export async function listTickets({ status = '', categoryId = '', q = '', after 
   let parts;
   if (q) {
     // Firestore has no "contains" search, so pick the best exact/prefix match.
-    if (/^[A-Za-z]+\d+-?\d+$/.test(q) || /^[A-Za-z0-9]{12}$/.test(q)) {
+    if (/^[A-Za-z][A-Za-z0-9]*[-\s]?\d+$/.test(q) && /\d/.test(q) && !/^[A-Za-z]+$/.test(q)) {
       const t = await findTicket(q);
       return { rows: t ? [t] : [], last: null };
     }
@@ -293,9 +317,10 @@ export async function sell(b) {
       if (!candidate) throw err('No ticket with that serial');
     } else {
       const s = await getDocs(query(ticketsCol, where('category_id', '==', b.category_id),
-        where('status', '==', 'unsold'), orderBy('sk'), limit(1 + attempt)));
+        where('status', '==', 'unsold'), where('paper', '==', false), orderBy('sk'), limit(1 + attempt)));
       candidate = s.docs.length ? fromSnap(s.docs[s.docs.length - 1]) : null;
-      if (!candidate) throw err('No unsold tickets left in this category — generate more first');
+      // Auto-assign only ever uses digital serials, never numbers printed on paper tickets.
+      if (!candidate) throw err('No digital tickets left at this price — generate more digital tickets in Admin');
     }
     const cat = cats[candidate.category_id];
     const amount = b.amount_paid !== '' && b.amount_paid != null ? Math.round(Number(b.amount_paid)) : cat.price;
