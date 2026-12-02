@@ -453,11 +453,14 @@ async function viewGate() {
   loadRecent();
   if (sessionStorage.getItem('fg_cam') === '1') startCam();
 }
-async function loadRecent() {
-  const rows = await S.recentAdmits().catch(() => []);
+// Fetched once when the Gate screen opens; each admit is added locally (no re-download per guest).
+let recentRows = [];
+async function loadRecent(added) {
+  if (added) recentRows = [added, ...recentRows.filter((r) => r.token !== added.token)].slice(0, 10);
+  else recentRows = await S.recentAdmits().catch(() => []);
   const el = $('#recent');
   if (!el) return;
-  el.innerHTML = rows.map((t) => `
+  el.innerHTML = recentRows.map((t) => `
     <div class="titem" style="--c:${esc(catOf(t).color)};cursor:default">
       <span class="stripe"></span>
       <span style="min-width:0"><div class="s mono">${esc(t.serial)}</div><div class="b">${esc(t.buyer_name)} · ${esc(catOf(t).name)}</div></span>
@@ -525,10 +528,10 @@ function showVerdict(kind, r) {
   if (admitBtn) admitBtn.onclick = async () => {
     admitBtn.disabled = true;
     try {
-      const fresh = await S.admit(t.token);
+      const fresh = await S.admit(t.token, t);
       el.remove();
       showVerdict('admitted', { ticket: fresh });
-      loadRecent();
+      loadRecent(fresh);
       setTimeout(() => { document.querySelector('.verdict.admitted')?.remove(); resume(); }, 1800);
     } catch (e) { fail(e); done(); }
   };

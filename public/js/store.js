@@ -427,7 +427,7 @@ export async function gateCheck(ref) {
   }[verdict];
   return { verdict, message, ticket: t };
 }
-export async function admit(token) {
+export async function admit(token, ticket = {}) {
   statsChanged();
   // The transaction + rules guarantee a ticket can only go paid → checked_in once,
   // even if two gate phones scan it at the same moment.
@@ -440,10 +440,11 @@ export async function admit(token) {
     tx.update(pRef(token), { status: 'checked_in', checked_in_at: serverTimestamp() });
   });
   await addLog(token, 'checked_in');
-  return fromSnap(await getDoc(tRef(token)));
+  // No re-read: the gate already has the ticket, just stamp it locally (saves a read per guest).
+  return { ...ticket, status: 'checked_in', checked_in_at: new Date(), checked_in_by: profile.uid, checked_in_by_name: profile.name };
 }
 export async function recentAdmits() {
-  const s = await getDocs(query(ticketsCol, where('status', '==', 'checked_in'), orderBy('checked_in_at', 'desc'), limit(15)));
+  const s = await getDocs(query(ticketsCol, where('status', '==', 'checked_in'), orderBy('checked_in_at', 'desc'), limit(10)));
   return s.docs.map(fromSnap);
 }
 
