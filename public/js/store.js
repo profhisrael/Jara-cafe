@@ -64,7 +64,9 @@ export function onStaff(cb) {
     if (setupInProgress) await setupInProgress.catch(() => {});
     let s;
     try { s = await withTimeout(getDoc(doc(db, 'staff', user.uid))); }
-    catch (e) { if (e.code === 'timeout' || e.code === 'unavailable') return cb(null, null, e); s = null; }
+    // Any error (no connection, daily limit reached…) shows the "can't reach" screen —
+    // never sign staff out just because the database didn't answer.
+    catch (e) { return cb(null, null, e); }
     if (!s || !s.exists() || !s.data().active) {
       profile = null;
       await signOut(auth);
@@ -171,6 +173,7 @@ export async function getCategories() {
   return catCache;
 }
 export async function updateCategory(id, { name, color, perks, code }) {
+  statsChanged();
   const patch = { name: clean(name, 40) || 'Ticket', color: clean(color, 9) || '#FDB913', perks: String(perks || '').slice(0, 200) };
   if (code != null) {
     const cur = catCache.find((c) => c.id === id);
@@ -192,8 +195,13 @@ export async function adoptDefaultCodes() {
     .then(() => { c.code = DEFAULT_CODE[c.id]; })));
 }
 
-// Counts per category (aggregation queries: cheap, 1 read per 1000 tickets counted).
-export async function getStats() {
+// Counts per category (aggregation queries: 1 read per 1000 tickets counted, minimum 1 each,
+// so ~40 reads per refresh). Kept for 2 minutes and refreshed straight after any change made
+// on this device, so moving between screens doesn't use up the free daily read limit.
+let statsCache = null, statsAt = 0;
+export const statsChanged = () => { statsAt = 0; };
+export async function getStats({ fresh = false } = {}) {
+  if (!fresh && statsCache && Date.now() - statsAt < 120000) { catCache = statsCache; return statsCache; }
   const cats = await getCategories();
   await Promise.all(cats.map(async (c) => {
     const base = [ticketsCol, where('category_id', '==', c.id)];
@@ -211,11 +219,13 @@ export async function getStats() {
       total: unsold + paid + inside + voided, revenue: paidAmt + insideAmt,
     });
   }));
+  statsCache = cats; statsAt = Date.now();
   return cats;
 }
 
 // ------------------------------------------------------------------ generate serials
 export async function generate(categoryId, qty, paper = false) {
+  statsChanged();
   qty = Math.floor(qty);
   if (!(qty >= 1 && qty <= 2000)) throw err('Quantity must be 1–2000');
   const cref = doc(db, 'categories', categoryId);
@@ -304,6 +314,7 @@ async function addLog(token, action, detail) {
 
 // ------------------------------------------------------------------ confirm payment
 export async function sell(b) {
+  statsChanged();
   const buyerName = clean(b.buyer_name, 80);
   if (!buyerName) throw err("Enter the buyer's name");
   const method = clean(b.payment_method, 30);
@@ -385,6 +396,7 @@ const CLEARED = {
   received: false, received_at: null,
 };
 export async function undoSale(token) {
+  statsChanged();
   await runTransaction(db, async (tx) => {
     const t = (await tx.get(tRef(token))).data();
     if (t.status === 'checked_in') throw err('Already used at the gate');
@@ -394,6 +406,7 @@ export async function undoSale(token) {
   await addLog(token, 'reset_to_unsold');
 }
 export async function voidTicket(token, reason) {
+  statsChanged();
   await runTransaction(db, async (tx) => {
     const t = (await tx.get(tRef(token))).data();
     if (t.status === 'checked_in') throw err('Already used at the gate');
@@ -415,6 +428,7 @@ export async function gateCheck(ref) {
   return { verdict, message, ticket: t };
 }
 export async function admit(token) {
+  statsChanged();
   // The transaction + rules guarantee a ticket can only go paid → checked_in once,
   // even if two gate phones scan it at the same moment.
   await runTransaction(db, async (tx) => {
@@ -465,6 +479,7 @@ export async function exportCsv() {
 // Deletes every ticket, public pass and ticket history, and restarts numbering at 0001.
 // Keeps staff accounts, event details and the categories (names, prices, codes).
 export async function resetAllTicketData(onProgress = () => {}) {
+  statsChanged();
   let deleted = 0;
   // Tickets + their public passes, 200 at a time (2 deletes each, batch limit is 500).
   for (;;) {

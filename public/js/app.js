@@ -31,6 +31,7 @@ function fail(e) {
     return;
   }
   const msg = e.friendly ? e.message
+    : e.code === 'resource-exhausted' ? "Firebase's free daily limit is used up. It resets at about 9am (Nigeria time). To avoid this on event day, turn on the Blaze plan in Firebase (still free up to the same limit, then very cheap)."
     : e.code === 'permission-denied' ? "You don't have permission to do that"
     : e.code === 'unavailable' ? 'No connection — check your internet and try again'
     : e.code === 'failed-precondition' && /index/.test(e.message) ? 'Database index still building — try again in a few minutes'
@@ -64,9 +65,13 @@ function renderOffline(err) {
       ${logo()}
       <div class="sub">TICKET DESK</div>
       <div class="card stack" style="max-width:360px">
+        ${err?.code === 'resource-exhausted' ? `
+        <b>Daily free limit reached</b>
+        <p class="small muted" style="margin:0">The ticket database has used up Firebase's free daily allowance. It resets at about <b>9am Nigeria time</b>.</p>
+        <p class="small muted" style="margin:0"><b>Organisers:</b> to never get stopped by this, turn on the <b>Blaze (pay as you go)</b> plan in the Firebase console. The same free allowance still applies; beyond it, 100,000 reads cost about $0.06.</p>` : `
         <b>Can't reach the ticket database</b>
         <p class="small muted" style="margin:0">Check your internet connection and try again.</p>
-        <p class="small muted" style="margin:0"><b>Organisers:</b> if this keeps happening, check that <b>Firestore Database</b> and <b>Email/Password sign-in</b> are both enabled in the Firebase console, and that the security rules are published.</p>
+        <p class="small muted" style="margin:0"><b>Organisers:</b> if this keeps happening, check that <b>Firestore Database</b> and <b>Email/Password sign-in</b> are both enabled in the Firebase console, and that the security rules are published.</p>`}
         <p class="small muted mono" style="margin:0">${esc(err?.code || err?.message || '')}</p>
         <button class="btn primary block" id="retry">Retry</button>
       </div>
@@ -124,9 +129,9 @@ function shell(active, content) {
 const loading = (tab) => shell(tab, '<p class="muted">Loading…</p>');
 
 // ------------------------------------------------------------------ home
-async function viewHome() {
+async function viewHome(fresh = false) {
   loading('home');
-  cats = await S.getStats();
+  cats = await S.getStats({ fresh });
   const sum = (k) => cats.reduce((a, c) => a + Number(c[k] || 0), 0);
   const sold = sum('paid') + sum('checked_in');
   $('#view').innerHTML = `
@@ -164,7 +169,7 @@ async function viewHome() {
       ${me.role !== 'gate' ? '<a class="btn primary grow" href="#sell">Sell a ticket</a>' : ''}
       ${me.role !== 'sales' ? '<a class="btn green grow" href="#gate">Open gate scanner</a>' : ''}
     </div>`;
-  $('#refresh').onclick = () => viewHome().catch(fail);
+  $('#refresh').onclick = () => viewHome(true).catch(fail);
 }
 
 // ------------------------------------------------------------------ sell / confirm payment
