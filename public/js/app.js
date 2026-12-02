@@ -182,10 +182,12 @@ async function viewSell(prefillSerial) {
     <p class="muted small" id="modehelp" style="margin-top:0"></p>
     <div class="catpick" id="cp">
       ${cats.map((c) => `
-        <button type="button" data-id="${c.id}" style="--c:${esc(c.color)}" ${c.digital_left ? '' : 'disabled'}>
+        <button type="button" data-id="${c.id}" style="--c:${esc(c.color)}">
           <div class="p">${naira(c.price)}</div>
           <div class="n">${esc(c.name)}</div>
-          <div class="l">${c.digital_left} digital left</div>
+          <div class="l">${c.digital_left ? `${c.digital_left} digital left`
+            : c.last_seq ? `Next: ${esc(S.codeOf(c))}-${String(c.last_seq + 1).padStart(4, '0')}`
+            : 'Generate paper tickets first'}</div>
         </button>`).join('')}
     </div>
     <form id="sf" class="card stack" style="margin-top:14px">
@@ -223,7 +225,7 @@ async function viewSell(prefillSerial) {
     $('#bs').required = m === 'paper';
     $('#modehelp').innerHTML = m === 'paper'
       ? 'For a <b>paper ticket</b> you sold or already handed out. Type the serial printed on it. The price comes from the serial. If you don’t know who has it, put “Paper ticket” as the name.'
-      : 'For someone who paid but has <b>no ticket yet</b>. The app gives them the next free digital serial (never one printed on paper) and you send it on WhatsApp.';
+      : 'For someone who paid but has <b>no ticket yet</b>. Tap a price: the app gives them the next free digital serial (never one printed on paper) and you send it on WhatsApp.';
     label();
   };
   const pick = (id) => {
@@ -234,7 +236,7 @@ async function viewSell(prefillSerial) {
   };
   $('#mode').addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (b) setMode(b.dataset.k); });
   $('#cp').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pick(b.dataset.id); });
-  pick(cats.find((c) => c.id === catId && c.digital_left) ? catId : null);
+  pick(cats.find((c) => c.id === catId) ? catId : null);
   setMode(mode);
 
   $('#sf').addEventListener('submit', async (e) => {

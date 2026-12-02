@@ -200,3 +200,52 @@ test('numbering can go back to 0 (reset) but not to any other lower number', asy
   await assertFails(updateDoc(doc(as('sales1'), 'categories/p2000'), { last_seq: 0 }));
   await assertSucceeds(updateDoc(doc(as('admin1'), 'categories/p2000'), { last_seq: 0 }));
 });
+
+// ------------------------------------------------------------------ new digital serial during a sale
+const newSale = (uid, seq) => ({
+  serial: `FG02-${String(seq).padStart(4, '0')}`, category_id: 'p2000', seq, sk: 2000 * 100000 + seq,
+  status: 'paid', received: false, paper: false, created_at: serverTimestamp(), ...sale(uid),
+});
+const newPass = (seq) => ({
+  serial: `FG02-${String(seq).padStart(4, '0')}`, category_id: 'p2000', status: 'paid', received: false, holder: 'Tunde', paid_at: serverTimestamp(),
+});
+
+test('sales can create the next digital serial while recording a payment', async () => {
+  await seed();
+  const db = as('sales1');
+  const b = writeBatch(db);
+  b.update(doc(db, 'categories/p2000'), { last_seq: 2 });
+  b.set(doc(db, 'tickets/NEWTOKEN0002'), newSale('sales1', 2));
+  b.set(doc(db, 'passes/NEWTOKEN0002'), newPass(2));
+  await assertSucceeds(b.commit());
+});
+
+test('sales cannot create serials out of order, unpaid, under someone else, or without reserving', async () => {
+  await seed();
+  const db = as('sales1');
+  const tryIt = (bump, seq, data) => {
+    const b = writeBatch(db);
+    if (bump != null) b.update(doc(db, 'categories/p2000'), { last_seq: bump });
+    b.set(doc(db, 'tickets/NEWTOKEN0009'), data);
+    return b.commit();
+  };
+  await assertFails(tryIt(null, 2, newSale('sales1', 2)));              // no reservation
+  await assertFails(tryIt(5, 5, newSale('sales1', 5)));                 // skipped numbers
+  await assertFails(tryIt(2, 2, newSale('admin1', 2)));                 // recorded as someone else
+  await assertFails(tryIt(2, 2, { ...newSale('sales1', 2), status: 'unsold' }));
+  await assertFails(tryIt(2, 2, { ...newSale('sales1', 2), paper: true }));
+  await assertFails(updateDoc(doc(db, 'categories/p2000'), { last_seq: 2, name: 'Free' }));
+  await assertFails(updateDoc(doc(as('gate1'), 'categories/p2000'), { last_seq: 2 }));
+  await assertFails(updateDoc(doc(as(null), 'categories/p2000'), { last_seq: 2 }));
+});
+
+test('no new digital serial before any tickets are generated for that price', async () => {
+  await seed();
+  await env.withSecurityRulesDisabled(async (ctx) => { await updateDoc(doc(ctx.firestore(), 'categories/p2000'), { last_seq: 0 }); });
+  await assertFails(updateDoc(doc(as('sales1'), 'categories/p2000'), { last_seq: 1 }));
+});
+
+test('a public pass for a new serial needs its matching paid ticket in the same write', async () => {
+  await seed();
+  await assertFails(setDoc(doc(as('sales1'), 'passes/NEWTOKEN0003'), newPass(3)));
+});

@@ -29,6 +29,7 @@ service cloud.firestore {
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
+    function catPath(id) { return /databases/$(db)/documents/categories/$(id); }
     function statusFrom(a, b) { return resource.data.status == a && newData().status == b; }
 
     // ---------------------------------------------------------------- setup
@@ -76,6 +77,11 @@ service cloud.firestore {
       allow update: if isAdmin() && newData().price == resource.data.price
         && newData().prefix == resource.data.prefix
         && (newData().last_seq >= resource.data.last_seq || newData().last_seq == 0);
+      // Sales taking a payment when no spare digital serial exists: reserve exactly one more
+      // number, after the printed range (never while nothing has been generated yet).
+      allow update: if can('sales') && resource.data.last_seq > 0
+        && newData().last_seq == resource.data.last_seq + 1
+        && changedOnly(['last_seq']);
     }
 
     // ---------------------------------------------------------------- tickets (private)
@@ -86,6 +92,20 @@ service cloud.firestore {
         && newData().status == 'unsold'
         && newData().received == false
         && newData().serial is string;
+
+      // Sales creates a brand-new digital serial and records the payment on it in one step.
+      // The serial number must be the one just reserved on the category in the same write.
+      allow create: if can('sales')
+        && newData().keys().hasOnly(['serial', 'category_id', 'seq', 'sk', 'status', 'received', 'paper', 'created_at',
+             'buyer_name', 'buyer_lc', 'buyer_phone', 'phone_norm', 'buyer_email', 'payment_method', 'payment_ref',
+             'amount_paid', 'paid_at', 'paid_by', 'paid_by_name', 'note'])
+        && newData().status == 'paid' && newData().received == false && newData().paper == false
+        && newData().paid_by == request.auth.uid && newData().paid_at == request.time
+        && newData().buyer_name is string && newData().buyer_name.size() > 0
+        && newData().amount_paid is int && newData().amount_paid >= 0
+        && newData().serial is string && newData().seq is int
+        && newData().seq == get(catPath(newData().category_id)).data.last_seq + 1
+        && newData().seq == getAfter(catPath(newData().category_id)).data.last_seq;
 
       allow update: if
         // 1. Sales confirms payment: unsold -> paid, stamped with who and when
@@ -133,7 +153,13 @@ service cloud.firestore {
     match /passes/{token} {
       allow get: if true;
       allow list: if false;
-      allow create: if isAdmin() && newData().status == 'unsold';
+      allow create: if (isAdmin() && newData().status == 'unsold')
+        || (can('sales') && newData().status == 'paid' && newData().received == false
+          && newData().paid_at == request.time
+          && newData().keys().hasOnly(['serial', 'category_id', 'status', 'received', 'holder', 'paid_at'])
+          && !exists(/databases/$(db)/documents/tickets/$(token))
+          && getAfter(/databases/$(db)/documents/tickets/$(token)).data.serial == newData().serial
+          && getAfter(/databases/$(db)/documents/tickets/$(token)).data.status == 'paid');
       allow update: if
         (can('sales') && statusFrom('unsold', 'paid')
           && newData().paid_at == request.time

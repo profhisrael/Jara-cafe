@@ -320,7 +320,8 @@ export async function sell(b) {
         where('status', '==', 'unsold'), where('paper', '==', false), orderBy('sk'), limit(1 + attempt)));
       candidate = s.docs.length ? fromSnap(s.docs[s.docs.length - 1]) : null;
       // Auto-assign only ever uses digital serials, never numbers printed on paper tickets.
-      if (!candidate) throw err('No digital tickets left at this price — generate more digital tickets in Admin');
+      // None spare? Create the next serial on the spot (after the printed range).
+      if (!candidate) return sellNew(b, buyerName, method, cats);
     }
     const cat = cats[candidate.category_id];
     const amount = b.amount_paid !== '' && b.amount_paid != null ? Math.round(Number(b.amount_paid)) : cat.price;
@@ -345,6 +346,36 @@ export async function sell(b) {
     return fromSnap(await getDoc(tRef(candidate.token)));
   }
   throw err('Busy — please try again');
+}
+
+// A brand-new digital serial, numbered after everything already made (e.g. FC5-0501),
+// created and marked paid in one step.
+async function sellNew(b, buyerName, method, cats) {
+  const cref = doc(db, 'categories', b.category_id);
+  const token = newToken();
+  const t = await runTransaction(db, async (tx) => {
+    const cat = (await tx.get(cref)).data();
+    const last = cat.last_seq || 0;
+    if (!last) throw err(`Generate the printed paper tickets for ${cat.name} in Admin first, so new digital serials don't clash with printed ones`);
+    const seq = last + 1;
+    const serial = `${codeOf(cat)}-${String(seq).padStart(4, '0')}`;
+    const amount = b.amount_paid !== '' && b.amount_paid != null ? Math.round(Number(b.amount_paid)) : cat.price;
+    tx.update(cref, { last_seq: seq });
+    tx.set(tRef(token), {
+      serial, category_id: b.category_id, seq, sk: cat.price * 100000 + seq, status: 'paid', received: false, paper: false,
+      created_at: serverTimestamp(),
+      buyer_name: buyerName, buyer_lc: buyerName.toLowerCase(),
+      buyer_phone: clean(b.buyer_phone, 30), phone_norm: normPhone(b.buyer_phone), buyer_email: clean(b.buyer_email, 120),
+      payment_method: method, payment_ref: clean(b.payment_ref, 80), amount_paid: amount,
+      paid_at: serverTimestamp(), paid_by: profile.uid, paid_by_name: profile.name, note: clean(b.note, 200),
+    });
+    tx.set(pRef(token), {
+      serial, category_id: b.category_id, status: 'paid', received: false, holder: buyerName.split(/\s+/)[0], paid_at: serverTimestamp(),
+    });
+    return { amount };
+  });
+  await addLog(token, 'payment_confirmed', { method, ref: clean(b.payment_ref, 80), amount: t.amount, new_serial: true });
+  return fromSnap(await getDoc(tRef(token)));
 }
 
 // ------------------------------------------------------------------ admin corrections
