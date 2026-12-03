@@ -8,7 +8,7 @@
   "rewrites": [
     {
       "source": "/t/:token",
-      "destination": "/ticket.html"
+      "destination": "/ticket"
     }
   ],
   "headers": [
