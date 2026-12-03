@@ -19,22 +19,9 @@ function toast(msg, err = false) {
 }
 function fail(e) {
   console.error(e);
-  // A missing Firestore index: Firebase's error carries a one-click link that creates it.
-  const indexUrl = e.code === 'failed-precondition' && (String(e.message).match(/https:\/\/console\.firebase\.google\.com\/\S+/) || [])[0];
-  if (indexUrl) {
-    document.querySelectorAll('.toast').forEach((t) => t.remove());
-    const el = document.createElement('div');
-    el.className = 'toast err';
-    el.innerHTML = `This screen needs a database index. <a href="${esc(indexUrl)}" target="_blank" rel="noopener" style="color:#fff;text-decoration:underline">Create it in Firebase</a>, wait a few minutes, then try again.`;
-    document.body.appendChild(el);
-    setTimeout(() => el.remove(), 20000);
-    return;
-  }
   const msg = e.friendly ? e.message
-    : e.code === 'resource-exhausted' ? "Firebase's free daily limit is used up. It resets at about 9am (Nigeria time). To avoid this on event day, turn on the Blaze plan in Firebase (still free up to the same limit, then very cheap)."
     : e.code === 'permission-denied' ? "You don't have permission to do that"
-    : e.code === 'unavailable' ? 'No connection — check your internet and try again'
-    : e.code === 'failed-precondition' && /index/.test(e.message) ? 'Database index still building — try again in a few minutes'
+    : e.code === 'unavailable' || e.code === 'timeout' ? 'No connection — check your internet and try again'
     : e.message || 'Something went wrong';
   toast(msg, true);
 }
@@ -65,13 +52,9 @@ function renderOffline(err) {
       ${logo()}
       <div class="sub">TICKET DESK</div>
       <div class="card stack" style="max-width:360px">
-        ${err?.code === 'resource-exhausted' ? `
-        <b>Daily free limit reached</b>
-        <p class="small muted" style="margin:0">The ticket database has used up Firebase's free daily allowance. It resets at about <b>9am Nigeria time</b>.</p>
-        <p class="small muted" style="margin:0"><b>Organisers:</b> to never get stopped by this, turn on the <b>Blaze (pay as you go)</b> plan in the Firebase console. The same free allowance still applies; beyond it, 100,000 reads cost about $0.06.</p>` : `
         <b>Can't reach the ticket database</b>
         <p class="small muted" style="margin:0">Check your internet connection and try again.</p>
-        <p class="small muted" style="margin:0"><b>Organisers:</b> if this keeps happening, check that <b>Firestore Database</b> and <b>Email/Password sign-in</b> are both enabled in the Firebase console, and that the security rules are published.</p>`}
+        <p class="small muted" style="margin:0"><b>Organisers:</b> if this keeps happening, open the <b>Supabase dashboard</b>. Free projects are <b>paused after a week without use</b> — if you see “Paused”, tap <b>Restore project</b> and wait a few minutes. Also check that <b>supabase/setup.sql</b> has been run in the SQL Editor.</p>
         <p class="small muted mono" style="margin:0">${esc(err?.code || err?.message || '')}</p>
         <button class="btn primary block" id="retry">Retry</button>
       </div>
@@ -609,7 +592,7 @@ async function viewAdmin() {
           <div class="grow" style="min-width:140px"><b>${esc(s.name)}</b> <span class="muted small">${esc(s.role)}${s.active ? '' : ' · disabled'}</span><div class="muted small">${esc(s.email)}</div></div>
           ${s.uid !== me.uid ? `
             <select data-act="role" style="width:auto;padding:8px">${['sales', 'gate', 'admin'].map((r) => `<option ${r === s.role ? 'selected' : ''}>${r}</option>`).join('')}</select>
-            <button class="btn sm ghost" data-act="reset">Reset password</button>
+            <button class="btn sm ghost" data-act="reset">Set password</button>
             <button class="btn sm ghost" data-act="toggle">${s.active ? 'Disable' : 'Enable'}</button>` : '<span class="muted small">(you)</span>'}
         </div>`).join('')}
       <form id="nf" class="stack" style="border-top:1px solid var(--line);padding-top:12px">
@@ -695,8 +678,9 @@ async function viewAdmin() {
     const run = async () => {
       try {
         if (el.dataset.act === 'reset') {
-          if (!confirm(`Send a password reset email to ${s.email}?`)) return;
-          await S.sendReset(s.email); toast('Reset email sent');
+          const pw = prompt(`New password for ${s.name} (${s.email}) — at least 6 characters. Tell them in person or by WhatsApp.`);
+          if (pw == null) return;
+          await S.setStaffPassword(uid, pw.trim()); toast('Password set');
         } else if (el.dataset.act === 'role') {
           await S.updateStaff(uid, { role: el.value }); toast('Role updated');
         } else {
@@ -721,7 +705,7 @@ async function viewAdmin() {
     } catch (e) {
       $('#rsb').disabled = false; $('#rsc').disabled = false;
       if (e.code === 'permission-denied') {
-        progress('Firebase refused the delete. Publish the updated security rules (firestore.rules) in the Firebase console, then try again.');
+        progress('The database refused the reset. Make sure you are signed in as an admin and that supabase/setup.sql has been run, then try again.');
         toast('Publish the updated security rules first', true);
       } else { progress('Stopped part-way — press the button again to finish.'); fail(e); }
     }

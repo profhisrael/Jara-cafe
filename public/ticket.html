@@ -30,13 +30,13 @@
 <body>
   <main class="stack" id="root"><p class="muted">Loading your ticket…</p></main>
   <script type="module">
-    import { initializeApp, getFirestore, connectFirestoreEmulator, doc, getDoc, writeBatch, serverTimestamp } from '/vendor/public.js?v=2';
-    import { firebaseConfig, DATABASE_ID } from '/firebase-config.js';
+    import { createClient } from '/vendor/sb.js?v=3';
+    import { SUPABASE_URL, SUPABASE_KEY } from '/config.js';
     import { esc, when, slip } from '/js/common.js';
 
-    const fb = initializeApp(firebaseConfig);
-    const db = DATABASE_ID && DATABASE_ID !== '(default)' ? getFirestore(fb, DATABASE_ID) : getFirestore(fb);
-    if (firebaseConfig.projectId.startsWith('demo-')) connectFirestoreEmulator(db, location.hostname, 8080);
+    // No login here: the buyer can only open this one ticket (by the secret in the link)
+    // and confirm they received it. The database enforces that.
+    const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
 
     const token = location.pathname.split('/').filter(Boolean).pop() || '';
     const root = document.getElementById('root');
@@ -44,19 +44,20 @@
 
     async function load() {
       if (!/^[A-Za-z0-9]{8,32}$/.test(token)) return notFound();
-      let snap;
+      let t, cat, ev;
       try {
-        snap = await Promise.race([getDoc(doc(db, 'passes', token)),
+        const res = await Promise.race([sb.rpc('get_pass', { p_token: token }),
           new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000))]);
+        if (res.error) throw res.error;
+        if (!res.data) return notFound();
+        t = { token, ...res.data };
+        const [c, e] = await Promise.all([
+          sb.from('categories').select('*').eq('id', t.category_id).maybeSingle(),
+          sb.from('settings').select('*').eq('id', 'event').maybeSingle(),
+        ]);
+        cat = c.data; ev = e.data || {};
       }
       catch { root.innerHTML = '<p class="muted">Could not load your ticket. Check your internet connection and refresh.</p>'; return; }
-      if (!snap.exists()) return notFound();
-      const t = { token, ...snap.data() };
-      const [catSnap, evSnap] = await Promise.all([
-        getDoc(doc(db, 'categories', t.category_id)), getDoc(doc(db, 'settings', 'event')),
-      ]);
-      const cat = catSnap.data();
-      const ev = evSnap.exists() ? evSnap.data() : {};
       let status;
       if (t.status === 'checked_in') status = `<div class="status bad"><span class="ic">⛔</span><div><b>Already used</b><span class="small">Entered on ${when(t.checked_in_at)}.</span></div></div>`;
       else if (t.status === 'paid') status = `<div class="status ok"><span class="ic">✓</span><div><b>Payment confirmed</b><span class="small">Valid for one entry. Show this QR code at the gate.</span></div></div>`;
@@ -93,11 +94,8 @@
           document.getElementById('rcv').onclick = async (e) => {
             e.target.disabled = true;
             try {
-              const b = writeBatch(db);
-              const patch = { received: true, received_at: serverTimestamp() };
-              b.update(doc(db, 'passes', token), patch);
-              b.update(doc(db, 'tickets', token), patch);
-              await b.commit();
+              const { data, error } = await sb.rpc('confirm_receipt', { p_token: token });
+              if (error) throw error;
               load();
             } catch { e.target.disabled = false; alert('Could not confirm, please check your connection and try again.'); }
           };

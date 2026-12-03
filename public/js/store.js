@@ -1,46 +1,44 @@
-// Data layer for the staff app. Talks straight to Firestore; firestore.rules enforces who may do what.
-import {
-  initializeApp, deleteApp, getAuth, connectAuthEmulator, signInWithEmailAndPassword, signOut,
-  onAuthStateChanged, createUserWithEmailAndPassword, sendPasswordResetEmail, updatePassword,
-  EmailAuthProvider, reauthenticateWithCredential,
-  getFirestore, connectFirestoreEmulator, doc, collection, getDoc, getDocs, setDoc, updateDoc,
-  query, where, orderBy, limit, startAfter, runTransaction, writeBatch, serverTimestamp,
-  getAggregateFromServer, count, sum, collectionGroup,
-} from '/vendor/staff.js?v=2';
-import { firebaseConfig, PUBLIC_URL, DATABASE_ID } from '/firebase-config.js';
+// Data layer for the staff app. Talks to Supabase. What each person may see or change is
+// enforced inside the database (supabase/setup.sql); every change goes through a database
+// function that checks the caller's role and does the whole job in one locked step.
+import { createClient } from '/vendor/sb.js?v=3';
+import { SUPABASE_URL, SUPABASE_KEY, PUBLIC_URL } from '/config.js';
 
-const EMULATOR = firebaseConfig.projectId.startsWith('demo-');
-const fbApp = initializeApp(firebaseConfig);
-export const auth = getAuth(fbApp);
-const db = DATABASE_ID && DATABASE_ID !== '(default)' ? getFirestore(fbApp, DATABASE_ID) : getFirestore(fbApp);
-if (EMULATOR) {
-  const host = location.hostname;
-  connectAuthEmulator(auth, `http://${host}:9099`, { disableWarnings: true });
-  connectFirestoreEmulator(db, host, 8080);
-}
+export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'foodco-auth' },
+});
 
 export const DEFAULT_CATEGORIES = [
-  { id: 'p2000', name: 'Access Pass', price: 2000, prefix: 'FC', color: '#FDB913', perks: 'Entry to the festival grounds' },
-  { id: 'p5000', name: 'Classic', price: 5000, prefix: 'FC5', color: '#F7931E', perks: 'Entry + 1 drink' },
-  { id: 'p13000', name: 'Premium', price: 13000, prefix: 'FC13', color: '#E4572E', perks: 'Entry + food voucher + drink' },
-  { id: 'p15000', name: 'Gold', price: 15000, prefix: 'FC15', color: '#D4AF37', perks: 'Entry + food voucher + 2 drinks' },
-  { id: 'p40000', name: 'VIP', price: 40000, prefix: 'FC40', color: '#B388FF', perks: 'VIP lounge, priority entry, food & drinks' },
+  { id: 'p2000', name: 'Access Pass', price: 2000, code: 'FC' },
+  { id: 'p5000', name: 'Classic', price: 5000, code: 'FC5' },
+  { id: 'p13000', name: 'Premium', price: 13000, code: 'FC13' },
+  { id: 'p15000', name: 'Gold', price: 15000, code: 'FC15' },
+  { id: 'p40000', name: 'VIP', price: 40000, code: 'FC40' },
 ];
 
 // ------------------------------------------------------------------ utils
-const ticketsCol = collection(db, 'tickets');
-const tRef = (token) => doc(db, 'tickets', token);
-const pRef = (token) => doc(db, 'passes', token);
 const err = (msg) => Object.assign(new Error(msg), { friendly: true });
+
+// Turn a Supabase error into one the screens understand.
+function toErr(e) {
+  const msg = String(e?.message || e || 'Something went wrong');
+  if (/Failed to fetch|NetworkError|Load failed|fetch failed|network/i.test(msg) || e?.status >= 500 || e?.status === 0) {
+    return Object.assign(new Error('Could not reach the database'), { code: 'unavailable' });
+  }
+  if (e?.code === 'P0001') return err(msg);                       // our own messages from setup.sql
+  if (e?.code === '42501') {
+    return Object.assign(new Error(msg), { code: 'permission-denied', friendly: !/^permission denied for/i.test(msg) });
+  }
+  return Object.assign(new Error(msg), { code: e?.code });
+}
+function check({ data, error }) {
+  if (error) throw toErr(error);
+  return data;
+}
+const rpc = async (fn, args) => check(await sb.rpc(fn, args));
 
 export function ticketLink(token) {
   return `${(PUBLIC_URL || location.origin).replace(/\/$/, '')}/t/${token}`;
-}
-function newToken() {
-  const a = new Uint8Array(12);
-  crypto.getRandomValues(a);
-  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  return Array.from(a, (b) => abc[b % abc.length]).join('');
 }
 export function normPhone(p) {
   let d = String(p || '').replace(/\D/g, '');
@@ -48,211 +46,175 @@ export function normPhone(p) {
   return d || null;
 }
 const clean = (s, max = 120) => (s == null ? null : String(s).trim().slice(0, max) || null);
-function toDate(v) { return v && typeof v.toDate === 'function' ? v.toDate() : v || null; }
-function fromSnap(s) {
-  const d = s.data();
-  for (const k of ['paid_at', 'received_at', 'checked_in_at', 'created_at', 'at']) if (d[k]) d[k] = toDate(d[k]);
-  return { id: s.id, token: s.id, ...d };
+function fromRow(r) {
+  if (!r) return null;
+  const d = { ...r };
+  for (const k of ['paid_at', 'received_at', 'checked_in_at', 'created_at', 'at']) if (d[k]) d[k] = new Date(d[k]);
+  return { id: d.token, ...d };
+}
+// "FC-0120", "fc-120", "FC 120", "FC0120" → the ways that serial could be stored.
+function serialForms(ref) {
+  const raw = String(ref || '').toUpperCase().replace(/\s+/g, '');
+  if (!raw) return [];
+  const forms = new Set([raw]);
+  const dashed = raw.match(/^([A-Z][A-Z0-9]*)-(\d+)$/);
+  if (dashed) forms.add(`${dashed[1]}-${dashed[2].padStart(4, '0')}`);
+  const plain = raw.match(/^([A-Z]+)(\d+)$/);
+  if (plain) forms.add(`${plain[1]}-${plain[2].padStart(4, '0')}`);
+  return [...forms];
+}
+
+// Requests can hang on a bad connection, so give up after a while and let the screen explain.
+export function withTimeout(promise, ms = 12000) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(Object.assign(
+    new Error('Could not reach the database'), { code: 'timeout' })), ms))]);
 }
 
 // ------------------------------------------------------------------ auth & staff
 let profile = null;
-let setupInProgress = null; // during first setup the user exists before their staff record does
+let lastUid = null;
+let pendingMsg = null;
+let setupInProgress = null; // during first setup the login exists before the staff record does
 export function onStaff(cb) {
-  return onAuthStateChanged(auth, async (user) => {
-    if (!user) { profile = null; return cb(null); }
-    if (setupInProgress) await setupInProgress.catch(() => {});
-    let s;
-    try { s = await withTimeout(getDoc(doc(db, 'staff', user.uid))); }
-    // Any error (no connection, daily limit reached…) shows the "can't reach" screen —
-    // never sign staff out just because the database didn't answer.
-    catch (e) { return cb(null, null, e); }
-    if (!s || !s.exists() || !s.data().active) {
-      profile = null;
-      await signOut(auth);
-      return cb(null, 'This account is not active staff. Ask an admin.');
+  const handle = async (session) => {
+    const user = session?.user;
+    if (!user) {
+      profile = null; lastUid = null;
+      const m = pendingMsg; pendingMsg = null;
+      return cb(null, m);
     }
-    profile = { uid: user.uid, ...s.data() };
+    if (user.id === lastUid && profile) return; // same person (e.g. token refreshed)
+    if (setupInProgress) await setupInProgress.catch(() => {});
+    let row;
+    // Any error (no connection, project paused…) shows the "can't reach" screen —
+    // never sign staff out just because the database didn't answer.
+    try { row = check(await withTimeout(sb.from('staff').select('*').eq('id', user.id).maybeSingle())); }
+    catch (e) { return cb(null, null, e); }
+    if (!row || !row.active) {
+      profile = null; lastUid = null;
+      pendingMsg = 'This account is not active staff. Ask an admin.';
+      await sb.auth.signOut().catch(() => {});
+      return;
+    }
+    lastUid = user.id;
+    profile = { uid: user.id, ...row };
     cb(profile);
+  };
+  // Supabase asks that no other Supabase calls run inside this callback, so defer them.
+  const { data } = sb.auth.onAuthStateChange((event, session) => {
+    if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') return;
+    setTimeout(() => handle(session), 0);
   });
+  return () => data.subscription.unsubscribe();
 }
 export const me = () => profile;
-export async function login(email, password) {
-  try { await signInWithEmailAndPassword(auth, email.trim(), password); }
-  catch (e) {
-    if (/invalid-credential|wrong-password|user-not-found|invalid-email/.test(e.code)) throw err('Wrong email or password');
-    if (/too-many-requests/.test(e.code)) throw err('Too many attempts. Try again later.');
-    throw e;
+
+function authErr(e) {
+  const m = String(e?.message || '');
+  if (e?.code === 'invalid_credentials' || /invalid login/i.test(m)) return err('Wrong email or password');
+  if (e?.code === 'email_not_confirmed' || /not confirmed/i.test(m)) {
+    return err('This login is waiting for email confirmation. In Supabase, turn off "Confirm email" (Authentication → Sign In / Providers → Email).');
   }
+  if (e?.code === 'user_already_exists' || /already registered|already exists/i.test(m)) return err('That email already has a login');
+  if (e?.code === 'weak_password' || /password should be|at least 6/i.test(m)) return err('Password must be at least 6 characters');
+  if (e?.status === 429) return err('Too many attempts. Wait a few minutes and try again.');
+  if (e?.code === 'signup_disabled') return err('Sign-ups are turned off in Supabase (Authentication → Sign In / Providers → "Allow new users to sign up").');
+  return toErr(e);
 }
-export const logout = () => signOut(auth);
+export async function login(email, password) {
+  const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+  if (error) throw authErr(error);
+}
+export const logout = () => sb.auth.signOut();
 export async function changeMyPassword(current, next) {
-  const u = auth.currentUser;
-  await reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, current));
-  await updatePassword(u, next);
+  const { data: { user } } = await sb.auth.getUser();
+  const { error: e1 } = await sb.auth.signInWithPassword({ email: user.email, password: current });
+  if (e1) throw e1.status === 429 ? authErr(e1) : err('Your current password is wrong');
+  const { error } = await sb.auth.updateUser({ password: next });
+  if (error) throw error.code === 'same_password' ? err('Choose a different password from your current one') : authErr(error);
 }
 
-// Firestore retries quietly forever when it can't connect (no internet, or the database
-// was never created), so give up after a while and let the UI explain.
-export function withTimeout(promise, ms = 10000) {
-  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(Object.assign(
-    new Error('Could not reach the database'), { code: 'timeout' })), ms))]);
-}
 export async function needsSetup() {
-  const s = await withTimeout(getDoc(doc(db, 'meta', 'setup')));
-  return !s.exists();
+  return check(await withTimeout(sb.rpc('needs_setup')));
 }
 export function runFirstSetup(name, email, password) {
   setupInProgress = doFirstSetup(name, email, password);
   return setupInProgress.finally(() => { setupInProgress = null; });
 }
 async function doFirstSetup(name, email, password) {
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  const uid = cred.user.uid;
-  const b = writeBatch(db);
-  b.set(doc(db, 'staff', uid), { name: name.trim(), email: email.trim(), role: 'admin', active: true, created_at: serverTimestamp() });
-  b.set(doc(db, 'meta', 'setup'), { by: uid, at: serverTimestamp() });
-  await b.commit();
-  const b2 = writeBatch(db);
-  for (const c of DEFAULT_CATEGORIES) {
-    const { id, ...rest } = c;
-    b2.set(doc(db, 'categories', id), { ...rest, last_seq: 0 });
+  email = email.trim();
+  let { data, error } = await sb.auth.signUp({ email, password });
+  // Signed up earlier but setup didn't finish (e.g. connection dropped)? Just sign in.
+  if (error && authErr(error).message === 'That email already has a login') {
+    ({ data, error } = await sb.auth.signInWithPassword({ email, password }));
   }
-  b2.set(doc(db, 'settings', 'event'), { name: 'Food Co Food Festival', date: '', venue: '' });
-  await b2.commit();
+  if (error) throw authErr(error);
+  if (!data.session) throw err('Turn off "Confirm email" in Supabase (Authentication → Sign In / Providers → Email), then try again.');
+  await rpc('first_setup', { p_name: name });
 }
 
 export async function listStaff() {
-  const s = await getDocs(collection(db, 'staff'));
-  return s.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name));
+  const rows = check(await sb.from('staff').select('*').order('name'));
+  return rows.map((s) => ({ uid: s.id, ...s }));
 }
 export async function addStaff({ name, email, role, password }) {
-  // Creating a user signs that user in, so do it on a throwaway second app instance.
-  const tmp = initializeApp(firebaseConfig, 'tmp-' + Date.now());
-  const tmpAuth = getAuth(tmp);
-  if (EMULATOR) connectAuthEmulator(tmpAuth, `http://${location.hostname}:9099`, { disableWarnings: true });
-  try {
-    const cred = await createUserWithEmailAndPassword(tmpAuth, email.trim(), password);
-    await setDoc(doc(db, 'staff', cred.user.uid), {
-      name: clean(name, 40), email: email.trim(), role, active: true, created_at: serverTimestamp(),
-    });
-  } catch (e) {
-    if (e.code === 'auth/email-already-in-use') throw err('That email already has an account');
-    if (e.code === 'auth/weak-password') throw err('Password must be at least 6 characters');
-    throw e;
-  } finally {
-    await signOut(tmpAuth).catch(() => {});
-    await deleteApp(tmp).catch(() => {});
-  }
+  // Creating a login signs that person in, so do it on a separate, throwaway client.
+  const tmp = createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'foodco-tmp' },
+  });
+  const { data, error } = await tmp.auth.signUp({ email: email.trim(), password });
+  if (error) throw authErr(error);
+  if (!data.user?.id || (data.user.identities && data.user.identities.length === 0)) throw err('That email already has a login');
+  await tmp.auth.signOut().catch(() => {});
+  await rpc('add_staff', { p_uid: data.user.id, p_name: clean(name, 40), p_role: role });
 }
-export async function updateStaff(uid, patch) {
-  const ref = doc(db, 'staff', uid);
-  const cur = (await getDoc(ref)).data();
-  await setDoc(ref, { ...cur, ...patch });
-}
-export const sendReset = (email) => sendPasswordResetEmail(auth, email);
+export const updateStaff = (uid, patch) => rpc('update_staff', {
+  p_uid: uid, p_role: patch.role ?? null, p_active: patch.active ?? null,
+});
+export const setStaffPassword = (uid, password) => rpc('set_staff_password', { p_uid: uid, p_password: password });
 
 // ------------------------------------------------------------------ settings & categories
 export async function getEvent() {
-  const s = await getDoc(doc(db, 'settings', 'event'));
-  return s.exists() ? s.data() : { name: 'Food Co Food Festival', date: '', venue: '' };
+  const row = check(await sb.from('settings').select('*').eq('id', 'event').maybeSingle());
+  return row || { name: 'Food Co Food Festival', date: '', venue: '' };
 }
-export const saveEvent = (e) => setDoc(doc(db, 'settings', 'event'), {
-  name: clean(e.name) || '', date: clean(e.date) || '', venue: clean(e.venue) || '',
-});
+export const saveEvent = (e) => rpc('save_event', { p_name: clean(e.name) || '', p_date: clean(e.date) || '', p_venue: clean(e.venue) || '' });
 
 let catCache = [];
-// The serial code printed before the number (e.g. FC in FC-0120). `code` can be edited
-// until the first serial is generated; older setups only have `prefix`.
+// The serial code printed before the number (e.g. FC in FC-0120).
 export const codeOf = (c) => c.code || c.prefix;
-const DEFAULT_CODE = Object.fromEntries(DEFAULT_CATEGORIES.map((c) => [c.id, c.prefix]));
 export const catMap = () => Object.fromEntries(catCache.map((c) => [c.id, c]));
 export async function getCategories() {
-  const s = await getDocs(collection(db, 'categories'));
-  catCache = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.price - b.price);
+  const rows = check(await sb.from('categories').select('*').order('price'));
+  catCache = rows.map((c) => ({ ...c, prefix: c.code }));
   return catCache;
 }
-export async function updateCategory(id, { name, color, perks, code }) {
-  statsChanged();
-  const patch = { name: clean(name, 40) || 'Ticket', color: clean(color, 9) || '#FDB913', perks: String(perks || '').slice(0, 200) };
-  if (code != null) {
-    const cur = catCache.find((c) => c.id === id);
-    const want = String(code).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-    if (!want) throw err('Serial code needs at least one letter or number');
-    if (want !== codeOf(cur || {})) {
-      if (cur?.last_seq) throw err('Serial code can’t change after tickets have been generated');
-      if (catCache.some((c) => c.id !== id && codeOf(c) === want)) throw err('Another price already uses that code');
-      patch.code = want;
-    }
-  }
-  await updateDoc(doc(db, 'categories', id), patch);
-}
-// Admins: categories created before the FC codes existed, with nothing generated yet,
-// get switched to the new codes automatically.
-export async function adoptDefaultCodes() {
-  const todo = catCache.filter((c) => !c.code && !c.last_seq && DEFAULT_CODE[c.id] && c.prefix !== DEFAULT_CODE[c.id]);
-  await Promise.all(todo.map((c) => updateDoc(doc(db, 'categories', c.id), { code: DEFAULT_CODE[c.id] })
-    .then(() => { c.code = DEFAULT_CODE[c.id]; })));
-}
+export const updateCategory = (id, { name, color, perks, code }) => rpc('update_category', {
+  p_id: id, p_name: name, p_color: color, p_perks: perks, p_code: code ?? null,
+});
+export async function adoptDefaultCodes() {} // kept for the Admin screen; codes are set by setup.sql
 
-// Counts per category (aggregation queries: 1 read per 1000 tickets counted, minimum 1 each,
-// so ~40 reads per refresh). Kept for 2 minutes and refreshed straight after any change made
-// on this device, so moving between screens doesn't use up the free daily read limit.
-let statsCache = null, statsAt = 0;
-export const statsChanged = () => { statsAt = 0; };
-export async function getStats({ fresh = false } = {}) {
-  if (!fresh && statsCache && Date.now() - statsAt < 120000) { catCache = statsCache; return statsCache; }
-  const cats = await getCategories();
-  await Promise.all(cats.map(async (c) => {
-    const base = [ticketsCol, where('category_id', '==', c.id)];
-    // Note: combining count() with sum() only counts docs that HAVE the summed field,
-    // so counts and revenue are separate queries.
-    const n = (...w) => getAggregateFromServer(query(...base, ...w), { n: count() }).then((r) => r.data().n);
-    const amt = (st) => getAggregateFromServer(query(...base, where('status', '==', st)), { a: sum('amount_paid') })
-      .then((r) => r.data().a || 0);
-    const [unsold, digitalLeft, paid, inside, voided, received, paidAmt, insideAmt] = await Promise.all([
-      n(where('status', '==', 'unsold')), n(where('status', '==', 'unsold'), where('paper', '==', false)), n(where('status', '==', 'paid')), n(where('status', '==', 'checked_in')),
-      n(where('status', '==', 'void')), n(where('received', '==', true)), amt('paid'), amt('checked_in'),
-    ]);
+// Counts per price, in one request.
+export function statsChanged() {}
+export async function getStats() {
+  const [cats, stats] = await Promise.all([getCategories(), rpc('get_stats')]);
+  const by = Object.fromEntries(stats.map((s) => [s.category_id, s]));
+  for (const c of cats) {
+    const s = by[c.id] || {};
+    const n = (k) => Number(s[k] || 0);
     Object.assign(c, {
-      unsold, digital_left: digitalLeft, paper_left: unsold - digitalLeft, paid, checked_in: inside, void: voided, received,
-      total: unsold + paid + inside + voided, revenue: paidAmt + insideAmt,
+      unsold: n('unsold'), digital_left: n('digital_left'), paper_left: n('unsold') - n('digital_left'),
+      paid: n('paid'), checked_in: n('checked_in'), void: n('voided'), received: n('received'),
+      total: n('unsold') + n('paid') + n('checked_in') + n('voided'), revenue: n('revenue'),
     });
-  }));
-  statsCache = cats; statsAt = Date.now();
+  }
   return cats;
 }
 
 // ------------------------------------------------------------------ generate serials
-export async function generate(categoryId, qty, paper = false) {
-  statsChanged();
-  qty = Math.floor(qty);
-  if (!(qty >= 1 && qty <= 2000)) throw err('Quantity must be 1–2000');
-  const cref = doc(db, 'categories', categoryId);
-  // Reserve a block of sequence numbers atomically so two admins never clash.
-  const { start, cat } = await runTransaction(db, async (tx) => {
-    const c = await tx.get(cref);
-    const last = c.data().last_seq || 0;
-    tx.update(cref, { last_seq: last + qty });
-    return { start: last + 1, cat: c.data() };
-  });
-  const serials = [];
-  for (let i = 0; i < qty; i += 200) {
-    const b = writeBatch(db);
-    for (let seq = start + i; seq < start + Math.min(i + 200, qty); seq++) {
-      const token = newToken();
-      const serial = `${codeOf(cat)}-${String(seq).padStart(4, '0')}`;
-      b.set(tRef(token), {
-        serial, category_id: categoryId, seq, sk: cat.price * 100000 + seq, status: 'unsold', received: false, paper: !!paper,
-        created_at: serverTimestamp(),
-      });
-      b.set(pRef(token), { serial, category_id: categoryId, status: 'unsold', received: false });
-      serials.push(serial);
-    }
-    await b.commit();
-  }
-  return { created: serials.length, first: serials[0], last: serials[serials.length - 1] };
-}
+export const generate = (categoryId, qty, paper = false) => rpc('generate_tickets', {
+  p_category: categoryId, p_qty: Math.floor(qty), p_paper: !!paper,
+});
 
 // ------------------------------------------------------------------ find & list
 export async function findTicket(ref) {
@@ -261,160 +223,66 @@ export async function findTicket(ref) {
   if (m) ref = m[1];
   if (!ref) return null;
   if (/^[A-Za-z0-9]{8,32}$/.test(ref)) {
-    const s = await getDoc(tRef(ref)).catch(() => null);
-    if (s && s.exists()) return fromSnap(s);
+    const row = check(await sb.from('tickets').select('*').eq('token', ref).maybeSingle());
+    if (row) return fromRow(row);
   }
-  // Accept FC-0120, fc-120, FC 120, FC0120 …
-  const raw = ref.toUpperCase().replace(/\s+/g, '');
-  const forms = new Set([raw]);
-  const dashed = raw.match(/^([A-Z][A-Z0-9]*)-(\d+)$/);
-  if (dashed) forms.add(`${dashed[1]}-${dashed[2].padStart(4, '0')}`);
-  const plain = raw.match(/^([A-Z]+)(\d+)$/);
-  if (plain) forms.add(`${plain[1]}-${plain[2].padStart(4, '0')}`);
-  const q = await getDocs(query(ticketsCol, where('serial', 'in', [...forms]), limit(1)));
-  return q.empty ? null : fromSnap(q.docs[0]);
+  const forms = serialForms(ref);
+  if (!forms.length) return null;
+  const rows = check(await sb.from('tickets').select('*').in('serial', forms).limit(1));
+  return fromRow(rows[0]);
 }
 
 export async function listTickets({ status = '', categoryId = '', q = '', after = null, pageSize = 50 } = {}) {
   q = q.trim();
-  let parts;
+  const from = Number(after) || 0;
+  let qb = sb.from('tickets').select('*');
   if (q) {
-    // Firestore has no "contains" search, so pick the best exact/prefix match.
-    if (/^[A-Za-z][A-Za-z0-9]*[-\s]?\d+$/.test(q) && /\d/.test(q) && !/^[A-Za-z]+$/.test(q)) {
+    if (/^[A-Za-z][A-Za-z0-9]*[-\s]?\d+$/.test(q) && /\d/.test(q)) {
       const t = await findTicket(q);
       return { rows: t ? [t] : [], last: null };
     }
-    if (/^[\d\s+()-]{5,}$/.test(q)) parts = [where('phone_norm', '==', normPhone(q))];
-    else {
-      const lc = q.toLowerCase();
-      parts = [where('buyer_lc', '>=', lc), where('buyer_lc', '<=', lc + ''), orderBy('buyer_lc')];
-    }
+    if (/^[\d\s+()-]{5,}$/.test(q)) qb = qb.eq('phone_norm', normPhone(q)).order('sk');
+    else qb = qb.ilike('buyer_name', `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`).order('buyer_name').order('sk');
   } else {
-    parts = [];
-    if (categoryId) parts.push(where('category_id', '==', categoryId));
-    if (status === 'received') parts.push(where('received', '==', true));
-    else if (status === 'not_received') parts.push(where('status', '==', 'paid'), where('received', '==', false));
-    else if (status) parts.push(where('status', '==', status));
-    parts.push(orderBy('sk'));
+    if (categoryId) qb = qb.eq('category_id', categoryId);
+    if (status === 'received') qb = qb.eq('received', true);
+    else if (status === 'not_received') qb = qb.eq('status', 'paid').eq('received', false);
+    else if (status) qb = qb.eq('status', status);
+    qb = qb.order('sk');
   }
-  if (after) parts.push(startAfter(after));
-  const s = await getDocs(query(ticketsCol, ...parts, limit(pageSize)));
-  return { rows: s.docs.map(fromSnap), last: s.docs.length === pageSize ? s.docs[s.docs.length - 1] : null };
+  const rows = check(await qb.range(from, from + pageSize - 1));
+  return { rows: rows.map(fromRow), last: rows.length === pageSize ? from + pageSize : null };
 }
 
 export async function ticketLog(token) {
-  const s = await getDocs(query(collection(db, 'tickets', token, 'log'), orderBy('at', 'desc'), limit(30)));
-  return s.docs.map(fromSnap);
-}
-async function addLog(token, action, detail) {
-  const ref = doc(collection(db, 'tickets', token, 'log'));
-  await setDoc(ref, { action, by: profile.uid, by_name: profile.name, at: serverTimestamp(), detail: detail || null })
-    .catch(() => {}); // the log is a nice-to-have; never block the main action on it
+  const rows = check(await sb.from('ticket_log').select('*').eq('token', token).order('at', { ascending: false }).limit(30));
+  return rows.map(fromRow);
 }
 
-// ------------------------------------------------------------------ confirm payment
+// ------------------------------------------------------------------ sell / confirm payment
+// Paper ticket: pass b.serial. Digital: pass b.category_id — the database gives the next free
+// digital serial (never a printed one), or makes the next number if none are spare.
 export async function sell(b) {
-  statsChanged();
   const buyerName = clean(b.buyer_name, 80);
   if (!buyerName) throw err("Enter the buyer's name");
-  const method = clean(b.payment_method, 30);
-  if (!method) throw err('Choose how they paid');
-  const cats = catMap();
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    let candidate;
-    if (b.serial) {
-      candidate = await findTicket(b.serial);
-      if (!candidate) throw err('No ticket with that serial');
-    } else {
-      const s = await getDocs(query(ticketsCol, where('category_id', '==', b.category_id),
-        where('status', '==', 'unsold'), where('paper', '==', false), orderBy('sk'), limit(1 + attempt)));
-      candidate = s.docs.length ? fromSnap(s.docs[s.docs.length - 1]) : null;
-      // Auto-assign only ever uses digital serials, never numbers printed on paper tickets.
-      // None spare? Create the next serial on the spot (after the printed range).
-      if (!candidate) return sellNew(b, buyerName, method, cats);
-    }
-    const cat = cats[candidate.category_id];
-    const amount = b.amount_paid !== '' && b.amount_paid != null ? Math.round(Number(b.amount_paid)) : cat.price;
-    try {
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(tRef(candidate.token));
-        const cur = snap.data();
-        if (cur.status !== 'unsold') throw Object.assign(err(`${cur.serial} is already ${cur.status.replace('_', ' ')}`), { taken: true });
-        tx.update(tRef(candidate.token), {
-          status: 'paid', buyer_name: buyerName, buyer_lc: buyerName.toLowerCase(),
-          buyer_phone: clean(b.buyer_phone, 30), phone_norm: normPhone(b.buyer_phone), buyer_email: clean(b.buyer_email, 120),
-          payment_method: method, payment_ref: clean(b.payment_ref, 80), amount_paid: amount,
-          paid_at: serverTimestamp(), paid_by: profile.uid, paid_by_name: profile.name, note: clean(b.note, 200),
-        });
-        tx.update(pRef(candidate.token), { status: 'paid', holder: buyerName.split(/\s+/)[0], paid_at: serverTimestamp() });
-      });
-    } catch (e) {
-      if (e.taken && !b.serial) continue; // someone else grabbed that serial a moment ago — take the next one
-      throw e;
-    }
-    await addLog(candidate.token, 'payment_confirmed', { method, ref: clean(b.payment_ref, 80), amount });
-    return fromSnap(await getDoc(tRef(candidate.token)));
-  }
-  throw err('Busy — please try again');
-}
-
-// A brand-new digital serial, numbered after everything already made (e.g. FC5-0501),
-// created and marked paid in one step.
-async function sellNew(b, buyerName, method, cats) {
-  const cref = doc(db, 'categories', b.category_id);
-  const token = newToken();
-  const t = await runTransaction(db, async (tx) => {
-    const cat = (await tx.get(cref)).data();
-    const last = cat.last_seq || 0;
-    if (!last) throw err(`Generate the printed paper tickets for ${cat.name} in Admin first, so new digital serials don't clash with printed ones`);
-    const seq = last + 1;
-    const serial = `${codeOf(cat)}-${String(seq).padStart(4, '0')}`;
-    const amount = b.amount_paid !== '' && b.amount_paid != null ? Math.round(Number(b.amount_paid)) : cat.price;
-    tx.update(cref, { last_seq: seq });
-    tx.set(tRef(token), {
-      serial, category_id: b.category_id, seq, sk: cat.price * 100000 + seq, status: 'paid', received: false, paper: false,
-      created_at: serverTimestamp(),
-      buyer_name: buyerName, buyer_lc: buyerName.toLowerCase(),
-      buyer_phone: clean(b.buyer_phone, 30), phone_norm: normPhone(b.buyer_phone), buyer_email: clean(b.buyer_email, 120),
-      payment_method: method, payment_ref: clean(b.payment_ref, 80), amount_paid: amount,
-      paid_at: serverTimestamp(), paid_by: profile.uid, paid_by_name: profile.name, note: clean(b.note, 200),
-    });
-    tx.set(pRef(token), {
-      serial, category_id: b.category_id, status: 'paid', received: false, holder: buyerName.split(/\s+/)[0], paid_at: serverTimestamp(),
-    });
-    return { amount };
+  if (!clean(b.payment_method, 30)) throw err('Choose how they paid');
+  const forms = b.serial ? serialForms(b.serial) : null;
+  if (b.serial && !forms.length) throw err('No ticket with that serial');
+  const row = await rpc('sell', {
+    p: {
+      category_id: b.category_id || null, buyer_name: buyerName, buyer_phone: clean(b.buyer_phone, 30),
+      buyer_email: clean(b.buyer_email, 120), payment_method: clean(b.payment_method, 30),
+      payment_ref: clean(b.payment_ref, 80), amount_paid: b.amount_paid === '' || b.amount_paid == null ? null : String(b.amount_paid),
+      note: clean(b.note, 200),
+    },
+    p_serials: forms,
   });
-  await addLog(token, 'payment_confirmed', { method, ref: clean(b.payment_ref, 80), amount: t.amount, new_serial: true });
-  return fromSnap(await getDoc(tRef(token)));
+  return fromRow(row);
 }
 
 // ------------------------------------------------------------------ admin corrections
-const CLEARED = {
-  buyer_name: null, buyer_lc: null, buyer_phone: null, phone_norm: null, buyer_email: null, payment_method: null,
-  payment_ref: null, amount_paid: null, paid_at: null, paid_by: null, paid_by_name: null, note: null,
-  received: false, received_at: null,
-};
-export async function undoSale(token) {
-  statsChanged();
-  await runTransaction(db, async (tx) => {
-    const t = (await tx.get(tRef(token))).data();
-    if (t.status === 'checked_in') throw err('Already used at the gate');
-    tx.update(tRef(token), { status: 'unsold', ...CLEARED });
-    tx.update(pRef(token), { status: 'unsold', holder: null, paid_at: null, received: false, received_at: null });
-  });
-  await addLog(token, 'reset_to_unsold');
-}
-export async function voidTicket(token, reason) {
-  statsChanged();
-  await runTransaction(db, async (tx) => {
-    const t = (await tx.get(tRef(token))).data();
-    if (t.status === 'checked_in') throw err('Already used at the gate');
-    tx.update(tRef(token), { status: 'void' });
-    tx.update(pRef(token), { status: 'void' });
-  });
-  await addLog(token, 'voided', { reason: clean(reason, 200) });
-}
+export const undoSale = (token) => rpc('undo_sale', { p_token: token });
+export const voidTicket = (token, reason) => rpc('void_ticket', { p_token: token, p_reason: clean(reason, 200) });
 
 // ------------------------------------------------------------------ gate
 export async function gateCheck(ref) {
@@ -427,43 +295,35 @@ export async function gateCheck(ref) {
   }[verdict];
   return { verdict, message, ticket: t };
 }
-export async function admit(token, ticket = {}) {
-  statsChanged();
-  // The transaction + rules guarantee a ticket can only go paid → checked_in once,
-  // even if two gate phones scan it at the same moment.
-  await runTransaction(db, async (tx) => {
-    const t = (await tx.get(tRef(token))).data();
-    if (t.status !== 'paid') throw err(`Cannot admit: ticket is ${t.status.replace('_', ' ')}`);
-    tx.update(tRef(token), {
-      status: 'checked_in', checked_in_at: serverTimestamp(), checked_in_by: profile.uid, checked_in_by_name: profile.name,
-    });
-    tx.update(pRef(token), { status: 'checked_in', checked_in_at: serverTimestamp() });
-  });
-  await addLog(token, 'checked_in');
-  // No re-read: the gate already has the ticket, just stamp it locally (saves a read per guest).
-  return { ...ticket, status: 'checked_in', checked_in_at: new Date(), checked_in_by: profile.uid, checked_in_by_name: profile.name };
+// The database only allows paid → checked in, once, even if two gate phones scan together.
+export async function admit(token) {
+  return fromRow(await rpc('admit', { p_token: token }));
 }
 export async function recentAdmits() {
-  const s = await getDocs(query(ticketsCol, where('status', '==', 'checked_in'), orderBy('checked_in_at', 'desc'), limit(10)));
-  return s.docs.map(fromSnap);
+  const rows = check(await sb.from('tickets').select('*').eq('status', 'checked_in')
+    .order('checked_in_at', { ascending: false }).limit(10));
+  return rows.map(fromRow);
 }
 
 // ------------------------------------------------------------------ print & export
+// The API returns at most 1000 rows per request, so read in pages.
+async function allRows(build) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const rows = check(await build().range(from, from + 999));
+    out.push(...rows.map(fromRow));
+    if (rows.length < 1000) return out;
+  }
+}
 export async function ticketsForPrint(categoryId, from, to) {
-  const s = await getDocs(query(ticketsCol, where('category_id', '==', categoryId),
-    where('seq', '>=', from), where('seq', '<=', to), orderBy('seq')));
-  return s.docs.map(fromSnap).filter((t) => t.status !== 'void');
+  const rows = await allRows(() => sb.from('tickets').select('*').eq('category_id', categoryId)
+    .gte('seq', from).lte('seq', to).order('seq'));
+  return rows.filter((t) => t.status !== 'void');
 }
 export async function exportCsv() {
   const cats = catMap();
-  const rows = [];
-  let last = null;
-  do {
-    const s = await getDocs(query(ticketsCol, orderBy('sk'), ...(last ? [startAfter(last)] : []), limit(1000)));
-    s.docs.forEach((d) => rows.push(fromSnap(d)));
-    last = s.docs.length === 1000 ? s.docs[999] : null;
-  } while (last);
-  const cols = ['serial', 'category', 'price', 'status', 'buyer_name', 'buyer_phone', 'buyer_email', 'payment_method',
+  const rows = await allRows(() => sb.from('tickets').select('*').order('sk'));
+  const cols = ['serial', 'category', 'price', 'paper', 'status', 'buyer_name', 'buyer_phone', 'buyer_email', 'payment_method',
     'payment_ref', 'amount_paid', 'paid_at', 'paid_by_name', 'received_at', 'checked_in_at', 'checked_in_by_name', 'note'];
   const esc = (v) => {
     if (v == null) return '';
@@ -477,36 +337,11 @@ export async function exportCsv() {
 }
 
 // ------------------------------------------------------------------ reset (admin)
-// Deletes every ticket, public pass and ticket history, and restarts numbering at 0001.
-// Keeps staff accounts, event details and the categories (names, prices, codes).
+// Deletes every ticket, sale and ticket history, and restarts numbering at 0001.
+// Keeps staff accounts, event details and prices.
 export async function resetAllTicketData(onProgress = () => {}) {
-  statsChanged();
-  let deleted = 0;
-  // Tickets + their public passes, 200 at a time (2 deletes each, batch limit is 500).
-  for (;;) {
-    const s = await getDocs(query(ticketsCol, limit(200)));
-    if (s.empty) break;
-    const b = writeBatch(db);
-    s.docs.forEach((d) => { b.delete(d.ref); b.delete(pRef(d.id)); });
-    await b.commit();
-    deleted += s.size;
-    onProgress(`Deleted ${deleted} tickets…`);
-  }
-  // Ticket histories (sub-collections are not deleted with their parent document).
-  let logs = 0;
-  for (;;) {
-    const s = await getDocs(query(collectionGroup(db, 'log'), limit(450)));
-    if (s.empty) break;
-    const b = writeBatch(db);
-    s.docs.forEach((d) => b.delete(d.ref));
-    await b.commit();
-    logs += s.size;
-    onProgress(`Deleted ${deleted} tickets, ${logs} history entries…`);
-  }
-  // Passes with no matching ticket (e.g. from an interrupted reset) can't be listed by
-  // design, but they're unreachable without a ticket, so they do no harm.
-  const cats = await getCategories();
-  await Promise.all(cats.map((c) => updateDoc(doc(db, 'categories', c.id), { last_seq: 0 })));
-  cats.forEach((c) => { c.last_seq = 0; });
-  return { deleted, logs };
+  onProgress('Deleting…');
+  const r = await rpc('reset_all_ticket_data');
+  await getCategories();
+  return r;
 }

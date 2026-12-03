@@ -1,6 +1,6 @@
 // Shared helpers used by the staff app, the buyer's ticket page and the print page.
-import { qrcode } from '/vendor/public.js?v=2';
-import { PUBLIC_URL } from '/firebase-config.js';
+import { qrcode } from '/vendor/qr.js?v=3';
+import { PUBLIC_URL } from '/config.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const naira = (n) => '₦' + Number(n || 0).toLocaleString('en-NG');

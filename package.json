@@ -1,13 +1,11 @@
 {
   "name": "foodgo-tickets",
   "version": "1.0.0",
-  "description": "Ticket sales, payment confirmation and gate check-in for the FoodGo Food Festival (Firebase + Vercel)",
+  "description": "Ticket sales, payment confirmation and gate check-in for the Food Co Food Festival (Supabase + Vercel)",
   "scripts": {
-    "build": "rm -rf public/vendor && esbuild src/vendor/staff.js src/vendor/public.js --bundle --splitting --format=esm --minify --outdir=public/vendor --chunk-names=chunk-[hash] && cp node_modules/html5-qrcode/html5-qrcode.min.js public/vendor/",
-    "emulators": "firebase emulators:start --project demo-foodgo",
+    "build": "rm -rf public/vendor && esbuild src/vendor/sb.js src/vendor/qr.js --bundle --splitting --format=esm --minify --outdir=public/vendor --chunk-names=chunk-[hash] && cp node_modules/html5-qrcode/html5-qrcode.min.js public/vendor/",
     "serve": "node scripts/dev-server.js",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-foodgo 'node --test tests/rules.test.js'",
-    "deploy:rules": "firebase deploy --only firestore"
+    "test:db": "node --test --test-concurrency=1 tests/db.test.js"
   },
   "repository": {
     "type": "git",
@@ -18,7 +16,7 @@
   },
   "homepage": "https://github.com/profhisrael/Jara-cafe#readme",
   "dependencies": {
-    "firebase": "^13.4.0",
+    "@supabase/supabase-js": "^2.49.4",
     "html5-qrcode": "^2.3.8",
     "qrcode-generator": "^2.0.4"
   },
@@ -27,8 +25,7 @@
     "node": ">=22.5"
   },
   "devDependencies": {
-    "@firebase/rules-unit-testing": "^6.0.0",
     "esbuild": "^0.28.2",
-    "firebase-tools": "^15.37.0"
+    "pg": "^8.13.1"
   }
 }

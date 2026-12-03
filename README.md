@@ -1,85 +1,61 @@
 # Food Co Food Festival — Ticket System
 
 A mobile-friendly web app for selling, confirming and checking in festival tickets.
-**No server to run:** the pages are hosted on **Vercel** (free) and the data lives in **Firebase**
-(Firestore + Authentication, free tier).
+**No server to run:** the pages are hosted on **Vercel** (free) and the data and staff logins live in
+**Supabase** (free plan: no daily request limit).
 
 | Category | Price | Serial format |
 |---|---|---|
-| Access Pass | ₦2,000 | `FG02-0001` |
-| Classic | ₦5,000 | `FG05-0001` |
-| Premium | ₦13,000 | `FG13-0001` |
-| Gold | ₦15,000 | `FG15-0001` |
-| VIP | ₦40,000 | `FG40-0001` |
+| Access Pass | ₦2,000 | `FC-0001` |
+| Classic | ₦5,000 | `FC5-0001` |
+| Premium | ₦13,000 | `FC13-0001` |
+| Gold | ₦15,000 | `FC15-0001` |
+| VIP | ₦40,000 | `FC40-0001` |
 
-You can rename each category, change its colour and change what's included in **Admin → Categories**.
+You can rename each price, change its colour, what's included and (before any serials exist) its serial code in **Admin**.
 
 ## How it works
 
-1. **Generate serials** (Admin): create a batch of tickets for a category. Each ticket gets a serial number and a secret QR code.
-2. **Confirm payment** (Sell tab): pick the category, enter the buyer's name and phone, choose how they paid (transfer / POS / cash / online) and the reference. The next free serial is assigned and marked **Paid**. If you sold a pre-printed paper ticket, type its serial under *More options*.
-3. **Send the digital ticket**: send it with one tap on WhatsApp, or by SMS, email or a copied link. The buyer opens their **digital ticket slip** and taps **"I've received my ticket"**. The ticket then shows as **Received**.
-4. **Gate check-in** (Gate tab): scan the QR code with the phone camera, or type the serial (`FG05-12` works). The screen turns:
-   - 🟢 **VALID**: tap **ADMIT**. The ticket is then marked used.
-   - 🔴 **ALREADY USED**: shows when and by whom it was scanned.
-   - 🔴 **NOT PAID**, **CANCELLED** or **INVALID** (fake code).
+1. **Generate serials** (Admin): create a batch of tickets for a price, either **Paper tickets I printed** (matching serials already on printed tickets) or **Digital tickets**.
+2. **Confirm payment** (Sell tab):
+   - **Paper ticket**: type the serial printed on it.
+   - **Digital ticket**: tap a price. The buyer gets the next free digital serial, never a number printed on paper. If none are spare, the next number after everything already made is created on the spot.
+3. **Send the digital ticket** on WhatsApp, SMS, email or as a link. The buyer opens their **digital ticket slip** and taps **"I've received my ticket"**.
+4. **Gate check-in** (Gate tab): scan the QR code or type the serial (`FC-120` works). 🟢 **VALID** → tap **ADMIT**; 🔴 **ALREADY USED**, **NOT PAID**, **CANCELLED** or **INVALID**.
 
-Other features:
-- **Tickets** tab: filter by status (paid, not yet received, received, checked in, unsold, void) and price, or search by serial, phone number or the start of the buyer's name. Each ticket shows its history.
-- **Print paper tickets**: A4 sheets with 8 slips per page, each with its own serial and QR code.
-- **Undo a sale** and **void a ticket** (admin only).
-- **Download all tickets** as a CSV spreadsheet.
-- **Staff roles**: *Sales* staff confirm payments, *Gate* staff scan tickets and *Admin* can do everything. Staff log in with email and password.
+Other features: Tickets list with filters and search (serial, phone, part of a name) and per-ticket history; A4 print sheets; undo sale / void (admin); CSV download; staff roles (*Sales*, *Gate*, *Admin*); **Reset all ticket data** after demo testing.
 
 ## Security
 
-There is no backend, so **`firestore.rules` is what protects the data**. The rules enforce:
-- Buyers can open only their own ticket (by the secret code in their link) and can only tap "received". They can't see other tickets or anyone's phone number.
-- Only Sales/Admin can mark a ticket paid, and only from *unsold*, stamped with their own account.
-- Only Gate/Admin can admit, and only from *paid*. A ticket can be admitted **once**, even if two gate phones scan it at the same moment.
-- A used ticket can't be changed by anyone. Disabled staff are locked out.
+All rules live inside the database, in **`supabase/setup.sql`**:
+- Nobody writes to the tables directly. Every action (sell, admit, generate, reset…) is a database function that checks the caller's staff role and does the whole job in one locked step, so a ticket can't be sold or admitted twice, even from two phones at the same moment.
+- Buyers (no login) can open only their own ticket, by the secret in their link, and tap "received". They can't list tickets or see anyone's phone number or payment.
+- A used ticket can't be changed. Disabled staff are locked out. Admins can't remove their own admin access.
 - The first account created during setup becomes admin. Nobody can do that again afterwards.
 
-These are covered by automated tests in `tests/rules.test.js`.
+These are covered by automated tests in `tests/db.test.js`.
 
-## Setup (about 15 minutes)
+## Setup
 
-### 1. Firebase
-1. Go to https://console.firebase.google.com and click **Create a project**. Google Analytics is not needed.
-2. **Build → Firestore Database → Create database.** Choose *production mode* and a location close to Nigeria, e.g. `europe-west`.
-3. **Build → Authentication → Get started → Email/Password → Enable.**
-4. **Project settings (⚙) → General → Your apps → Web (`</>`)**: register an app (no hosting) and copy the `firebaseConfig` values into **`public/firebase-config.js`**.
-5. Deploy the security rules and database indexes from this folder:
-   ```bash
-   npm install
-   ```
-   ```bash
-   npx firebase login
-   ```
-   ```bash
-   npx firebase deploy --only firestore --project YOUR_PROJECT_ID
-   ```
-   This only uploads the rules and indexes. It does **not** use Firebase Hosting. Indexes take a few minutes to build.
+### 1. Supabase
+1. Create a project at https://supabase.com (free plan).
+2. **SQL Editor → New query**: paste all of [`supabase/setup.sql`](supabase/setup.sql) and press **Run**. It's safe to run again after updates; it never deletes data.
+3. **Authentication → Sign In / Providers → Email**: keep **Allow new users to sign up** on and turn **Confirm email** off.
+4. Put the **Project URL** and **publishable key** (Project Settings → API Keys) in **`public/config.js`**. Never put the secret key there.
 
 ### 2. Vercel
-1. Push this repository to GitHub (already done) and import it at https://vercel.com/new.
-2. No settings to change. `vercel.json` tells Vercel to serve the `public/` folder as-is.
-3. In Firebase → **Authentication → Settings → Authorized domains**, add your Vercel domain (e.g. `foodgo-tickets.vercel.app`).
+Import the GitHub repository at https://vercel.com/new. Nothing to configure: `vercel.json` serves the `public/` folder.
 
 ### 3. First login
-Open your Vercel URL. The first screen is **First-time setup**: enter your name, email and password to become the admin. **Do this immediately after deploying.**
-Then go to **Admin** to generate ticket serials, add your sales and gate staff, and fill in the event date and venue.
+Open the site. The first screen is **First-time setup**: enter your name, email and password to become the admin. **Do this straight away.** Then go to **Admin** to generate serials, add staff and fill in the event date and venue.
 
-> Before printing paper tickets, set `PUBLIC_URL` in `public/firebase-config.js` to your final web address. The printed QR codes contain it.
+> Before printing paper tickets with QR codes, set `PUBLIC_URL` in `public/config.js` to your final web address.
 
-## Free-tier limits
+## Free-plan notes
 
-Firebase's free (Spark) plan allows **50,000 reads and 20,000 writes per day**. Rough costs:
-- Generating a ticket uses 2 writes. 2,000 tickets uses 4,000 writes, so spread big batches over a couple of days if needed.
-- Each sale uses about 3 writes. Each gate scan plus admit uses about 3 reads and 3 writes.
-- Opening the dashboard uses about 35 reads.
-
-A festival of a few thousand guests fits comfortably in the free tier.
+- **No daily limit on requests.** 500 MB of data is far more than needed (a few thousand tickets is a few MB).
+- **Free projects pause after 1 week without use.** Open the app at least every few days, especially in the week before the event. If it does pause, open the Supabase dashboard and press **Restore project**; nothing is lost.
+- Supabase's built-in email only reaches your own Supabase team, so staff passwords are set by an admin (**Admin → Staff → Set password**) rather than by reset email.
 
 ## Development
 
@@ -88,25 +64,19 @@ npm install
 ```
 
 ```bash
-npm run emulators
-```
-
-```bash
 npm run serve
 ```
 
-`npm run emulators` runs a local Firebase, and `npm run serve` runs the site at http://localhost:5173. Keep both running.
-
-With `projectId: 'demo-foodgo'` in `firebase-config.js` (the default), the app talks to the local emulators instead of real Firebase.
+`npm run serve` runs the site at http://localhost:5173, using the project in `public/config.js`.
 
 ```bash
-npm run test:rules
+npm run test:db
 ```
 
-`npm run test:rules` runs the security-rule tests.
+`npm run test:db` runs the database security tests. It needs a local Postgres with Supabase's `anon` and `authenticated` roles, a minimal `auth` schema and `supabase/setup.sql` loaded; set `DATABASE_URL` to point at it.
 
 ```bash
 npm run build
 ```
 
-`npm run build` rebuilds `public/vendor/` (Firebase SDK, QR and scanner libraries). Only needed after upgrading those packages.
+`npm run build` rebuilds `public/vendor/` (Supabase client, QR and scanner libraries). Only needed after upgrading those packages.
